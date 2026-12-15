@@ -5,7 +5,13 @@ jest.mock('@amazon-devices/react-native-async-storage__async-storage', () => ({
   multiGet: async () => [],
 }));
 let mockRemote: (key: {eventType: string; eventKeyAction: number}) => void;
-let mockVideoEvents: {onTimeUpdate: () => void; onEnded: () => void};
+let mockVideoEvents: {
+  mediaControlFocus: {id: string};
+  onTimeUpdate: () => void;
+  onEnded: () => void;
+  onPlaying: () => void;
+  onPause: () => void;
+};
 const mockVideo = {
   currentTime: 25,
   duration: 120,
@@ -14,6 +20,7 @@ const mockVideo = {
   volume: 1,
 };
 jest.mock('@amazon-devices/react-native-kepler', () => ({
+  useComponentInstance: () => ({id: 'test-player'}),
   TVFocusGuideView: require('react-native').View,
   useTVEventHandler: (handler: typeof mockRemote) => {
     mockRemote = handler;
@@ -245,3 +252,26 @@ it.each([true, false])(
     }
   },
 );
+
+it('delegates the transport key to the focused native player and reflects its pause and play events', () => {
+  const screen = render(
+    <Player
+      stream={{url: 'https://example.org/episode.mp4'}}
+      back={() => {}}
+    />,
+  );
+  try {
+    expect(mockVideoEvents.mediaControlFocus).toEqual({id: 'test-player'});
+    act(() => {
+      mockVideoEvents.onPlaying();
+      mockRemote({eventType: 'playpause', eventKeyAction: 0});
+      mockRemote({eventType: 'playpause', eventKeyAction: 1});
+      mockVideoEvents.onPause();
+    });
+    expect(screen.getByLabelText('Play')).toBeTruthy();
+    act(() => mockVideoEvents.onPlaying());
+    expect(screen.getByLabelText('Pause')).toBeTruthy();
+  } finally {
+    screen.unmount();
+  }
+});

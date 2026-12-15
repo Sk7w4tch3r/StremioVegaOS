@@ -18,6 +18,7 @@ jest.mock('@amazon-devices/react-native-kepler', () => ({
   usePreventHideSplashScreen: () => {},
   useHideSplashScreenCallback: () => () => {},
   useTVEventHandler: () => {},
+  useComponentInstance: () => ({id: 'test-player'}),
   TVFocusGuideView: require('react-native').View,
 }));
 jest.mock('@amazon-devices/react-native-w3cmedia', () => ({Video: () => null}));

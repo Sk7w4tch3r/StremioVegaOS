@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import {
   TVFocusGuideView,
+  useComponentInstance,
   useTVEventHandler,
 } from '@amazon-devices/react-native-kepler';
 import {
@@ -101,6 +102,7 @@ export function Player({
   progress,
   episodeHistory,
 }: Props) {
+  const componentInstance = useComponentInstance();
   const {width, height} = useWindowDimensions(),
     video = useRef<Video>(null);
   const [src, setSrc] = useState(''),
@@ -684,9 +686,6 @@ export function Player({
       return;
     }
     switch (event) {
-      case 'playpause':
-        toggle();
-        break;
       case 'forward':
       case 'fastforward':
       case 'skip_forward':
@@ -708,9 +707,10 @@ export function Player({
   useTVEventHandler(useCallback((event) => handler.current(event), []));
   return (
     <View style={{flex: 1, backgroundColor: 'black'}}>
-      {src ? (
+      {src && componentInstance ? (
         <Video
           ref={video}
+          mediaControlFocus={componentInstance}
           width={width}
           height={height}
           src={src}

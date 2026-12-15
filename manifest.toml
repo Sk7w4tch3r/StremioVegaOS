@@ -22,7 +22,14 @@ id = "/com.amazon.kepler.net.net_manager@INetManager"
 id = "com.stremio.vega.native.main"
 runtime-module = "/com.amazon.kepler.runtime.react_native_kepler_4@IReactNativeKepler_0"
 launch-type = "singleton"
-categories = ["com.amazon.category.main"]
+categories = ["com.amazon.category.main", "com.amazon.category.kepler.media"]
+
+[[extras]]
+key = "interface.provider"
+component-id = "com.stremio.vega.native.main"
+
+[[extras.value.application.interface]]
+interface_name = "com.amazon.kepler.media.IMediaPlaybackServer"
 
 [[wants.service]]
 id = "com.amazon.media.server"

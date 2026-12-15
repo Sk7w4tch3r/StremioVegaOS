@@ -6,7 +6,7 @@ An unofficial, **work-in-progress** Stremio client for Fire TV devices running A
 
 - Sign in with a Stremio account, browse catalogs, search, and open your library and Continue Watching row inside the app.
 - Select a season, episode, and stream. During playback, open the episode drawer to switch episodes.
-- Focus the timeline and press Left or Right to seek. Hold the button to move faster. The player also has audio and subtitle controls.
+- Press the remote’s Play/Pause button to control playback, including when the controls are hidden. Focus the timeline and press Left or Right to seek. Hold the button to move faster. The player also has audio and subtitle controls.
 - Resume on the Mac after watching on Fire TV, or the other way around. When the countdown ends, the player looks for the same source on the next episode. Cancel the countdown to stop, or select a source manually if the previous provider is unavailable.
 - Resume keeps your bookmark until the player reaches it. If the saved source repeatedly rejects the seek, the **Resume** button can try an MP4 for the same episode from the same add-on. When you pick a stream yourself, **Try another source at…** lets you switch at the saved time.
 - Adjust timing, size and vertical position for external subtitles and embedded tracks that expose text cues. Other embedded tracks use Vega’s caption renderer.
@@ -50,7 +50,7 @@ Type-check the app, run the tests, and build an installable package with its Jav
 ```sh
 npx --no-install tsc --noEmit
 npm test -- --runInBand
-npx --no-install react-native build-vega --target armv7 --build-type Release --build-number 31 --use-system-js-bundles true
+npx --no-install react-native build-vega --target armv7 --build-type Release --build-number 32 --use-system-js-bundles true
 ```
 
 For a device install, enable Developer Mode and network debugging on your Vega Fire TV. Connect your computer to the same network and replace the example address with the TV's IP. If multiple devices are connected, specify the intended device with the Vega CLI's `-d` option when installing and launching.
