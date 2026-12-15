@@ -1,6 +1,12 @@
 import Storage from '@amazon-devices/react-native-async-storage__async-storage';
 import {watchedEpisodes} from './watched';
-import {Meta, LibraryRecord, updateLibraryItem, details} from './stremio';
+import {
+  Addon,
+  Meta,
+  LibraryRecord,
+  updateLibraryItem,
+  details,
+} from './stremio';
 export type ResumeTitle = Meta & {
   videoId: string;
   lastStream?: string;
@@ -44,10 +50,11 @@ export async function syncPosition(
   scope: string,
   key: string,
   mark: ResumeTitle,
+  list?: Addon[],
 ) {
   const episodes =
     mark.finished && mark.type === 'series'
-      ? (await details(mark)).videos
+      ? (await details(mark, list)).videos
       : undefined;
   await updateLibraryItem(key, mark, (item) => {
     const previousTime = Date.parse(item.state?.lastWatched || '');
@@ -113,7 +120,10 @@ export function continueWatching(
       videoId: state?.video_id || r._id,
       offset: eligible ? (state?.timeOffset || 0) / 1000 : 0,
       duration: (state?.duration || 0) / 1000,
-      modified: Date.parse(r._mtime) || 0,
+      modified:
+        (eligible && Date.parse(state?.lastWatched || '')) ||
+        Date.parse(r._mtime) ||
+        0,
     });
   }
   for (const r of local) {
@@ -161,4 +171,25 @@ export function continueWatching(
   return [...merged.values()]
     .filter((r) => r.offset > 0 || !!r.newEpisodes)
     .sort((a, b) => b.modified - a.modified);
+}
+
+export function resumeTarget(uri: string) {
+  const match = /^stremiovega:\/\/resume\/?\?([^#]+)$/.exec(uri);
+  if (!match) return;
+  try {
+    const params = new Map<string, string>();
+    for (const part of match[1].split('&')) {
+      const separator = part.indexOf('=');
+      if (separator < 0) continue;
+      const name = part.slice(0, separator);
+      if (params.has(name)) return;
+      params.set(name, decodeURIComponent(part.slice(separator + 1)));
+    }
+    const type = params.get('type'),
+      id = params.get('id');
+    if ((type === 'movie' || type === 'series') && id && id.length <= 512)
+      return {type, id};
+  } catch {
+    /* Ignore malformed external links. */
+  }
 }

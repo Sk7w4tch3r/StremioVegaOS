@@ -33,6 +33,8 @@ public:
   void aggregateMethods(com::amazon::kepler::turbomodule::MethodAggregator<KeplerTurboModule>& methodAggregator) const noexcept override;
 
   virtual std::string openStream(std::string magnet, double fileIndex) = 0;
+  virtual com::amazon::kepler::turbomodule::Promise discoverReceivers() = 0;
+  virtual com::amazon::kepler::turbomodule::Promise castVideo(std::string receiver, std::string url, double seconds) = 0;
   virtual void stopStream() = 0;
 };
 

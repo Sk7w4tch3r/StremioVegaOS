@@ -19,6 +19,8 @@ TorrentEngineSpec::~TorrentEngineSpec() = default;
 
 void TorrentEngineSpec::aggregateMethods(MethodAggregator<KeplerTurboModule>& methodAggregator) const noexcept {
   methodAggregator.addMethod("openStream", &TorrentEngineSpec::openStream);
+  methodAggregator.addMethod("discoverReceivers", &TorrentEngineSpec::discoverReceivers);
+  methodAggregator.addMethod("castVideo", &TorrentEngineSpec::castVideo);
   methodAggregator.addMethod("stopStream", &TorrentEngineSpec::stopStream);
 }
 

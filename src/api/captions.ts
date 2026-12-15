@@ -36,3 +36,31 @@ export function parseCaptions(body: string): Cue[] {
   }
   return cues.sort((a, b) => a.start - b.start);
 }
+
+type EmbeddedCue = {startTime: number; endTime: number; text?: string};
+
+// A long cue can overlap multiple shorter cues. Retain the first unfinished
+// cue as the player advances, and start again after a seek or track replacement.
+export function embeddedCaptionReader() {
+  let first = 0;
+  let previousTime = -Infinity;
+  let previousFirst: EmbeddedCue | undefined;
+  return (list: ArrayLike<EmbeddedCue>, time: number): string | undefined => {
+    if (!list.length || typeof list[0]?.text !== 'string') return undefined;
+    if (time < previousTime || previousFirst !== list[0] || first > list.length)
+      first = 0;
+    previousFirst = list[0];
+    previousTime = time;
+    while (first < list.length && list[first]?.endTime <= time) first++;
+    const lines: string[] = [];
+    for (let i = first; i < list.length; i++) {
+      const cue = list[i];
+      if (!cue || cue.startTime > time) break;
+      if (cue.endTime > time) {
+        if (typeof cue.text !== 'string') return undefined;
+        lines.push(cue.text.replace(/<[^>]+>/g, ''));
+      }
+    }
+    return lines.join('\n');
+  };
+}

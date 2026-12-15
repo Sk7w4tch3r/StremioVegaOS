@@ -27,6 +27,7 @@ export type Meta = {
   }[];
 };
 export type Stream = {
+  providerUrl?: string;
   provider?: string;
   name?: string;
   title?: string;
@@ -34,9 +35,68 @@ export type Stream = {
   url?: string;
   infoHash?: string;
   fileIdx?: number;
+  behaviorHints?: {filename?: string};
   sources?: string[];
   subtitles?: Subtitle[];
 };
+// Add-ons can return a redirect URL and supply the real media filename separately.
+export function mp4Source(stream: Stream): boolean {
+  const filename = stream.behaviorHints?.filename;
+  const extension = /\.(?:mp4|m4v)$/i;
+  if (filename) return extension.test(filename.trim());
+  let path = (stream.url || '').split(/[?#]/)[0];
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // An add-on may return an unescaped percent in a filename.
+  }
+  if (/\.(?:mp4|m4v|mkv|avi|webm)$/i.test(path)) return extension.test(path);
+  return [stream.title, stream.description].some((value) =>
+    value?.split(/\r?\n/).some((line) => extension.test(line.trim())),
+  );
+}
+export function resumeSources(streams: Stream[], current: Stream) {
+  const others = streams.filter(
+    (s) =>
+      s !== current &&
+      (s.url
+        ? s.url !== current.url
+        : !!s.infoHash &&
+          (s.infoHash !== current.infoHash || s.fileIdx !== current.fileIdx)),
+  );
+  return others.sort((a, b) => Number(mp4Source(b)) - Number(mp4Source(a)));
+}
+
+export function nextEpisodeStream(previous: Stream, streams: Stream[]) {
+  if (!previous.providerUrl) return undefined;
+  const compatible = streams.filter(
+    (s) => s.providerUrl === previous.providerUrl && (s.url || s.infoHash),
+  );
+  return compatible.find((s) => s.name === previous.name) || compatible[0];
+}
+
+export function trailerTarget(meta: Meta) {
+  function youtube(id?: string) {
+    return id && /^[a-zA-Z0-9_-]{11}$/.test(id)
+      ? {url: 'https://www.youtube.com/watch?v=' + id, external: true}
+      : undefined;
+  }
+  for (const stream of meta.trailerStreams || []) {
+    const target = youtube(stream.ytId);
+    if (target) return target;
+    if (!stream.url || !/^https?:\/\//i.test(stream.url)) continue;
+    const watch =
+      /^https?:\/\/(?:www\.|m\.)?(?:youtube\.com|youtu\.be)\//i.test(
+        stream.url,
+      );
+    return {url: stream.url, external: watch};
+  }
+  for (const trailer of meta.trailers || []) {
+    const target =
+      trailer.type?.toLowerCase() === 'trailer' && youtube(trailer.source);
+    if (target) return target;
+  }
+}
 type Resource =
   | string
   | {name: string; types?: string[]; idPrefixes?: string[]};
@@ -193,31 +253,47 @@ export const catalog = (type: string, search: string) =>
       (search ? '/top/search=' + encodeURIComponent(search) : '/top') +
       '.json',
   ).then((v) => v.metas);
-export const details = (m: Meta) =>
-  json<{meta: Meta}>(
-    cinema +
-      '/meta/' +
-      encodeURIComponent(m.type) +
-      '/' +
-      encodeURIComponent(m.id) +
-      '.json',
-  ).then(({meta}) => ({
-    ...meta,
-    videos: meta.videos?.map((entry, index) => {
-      const v = entry as typeof entry & {
-        name?: string;
-        number?: number;
-        description?: string;
-      };
-      const episode = v.episode ?? v.number;
+export async function details(m: Meta, list: Addon[] = official) {
+  const path =
+    '/meta/' +
+    encodeURIComponent(m.type) +
+    '/' +
+    encodeURIComponent(m.id) +
+    '.json';
+  const sources = providers(list, 'meta', m.type, m.id);
+  for (const addon of sources) {
+    try {
+      const {meta} = await json<{meta: Meta}>(
+        addon.transportUrl.replace(/\/manifest\.json\/?$/, '') + path,
+      );
+      if (!meta || meta.id !== m.id) continue;
       return {
-        ...v,
-        episode,
-        title: v.title || v.name || 'Episode ' + (episode ?? index + 1),
-        overview: v.overview || v.description,
+        ...meta,
+        videos: meta.videos?.map((entry, index) => {
+          const v = entry as typeof entry & {
+            name?: string;
+            number?: number;
+            description?: string;
+          };
+          const episode = v.episode ?? v.number;
+          return {
+            ...v,
+            episode,
+            title:
+              [v.title, v.name].find(
+                (name) =>
+                  name?.trim() && name.trim().toLowerCase() !== 'undefined',
+              ) || 'Episode ' + (episode ?? index + 1),
+            overview: v.overview || v.description,
+          };
+        }),
       };
-    }),
-  }));
+    } catch {
+      /* Try the next installed metadata provider. */
+    }
+  }
+  throw new Error('No metadata provider returned this title.');
+}
 function providers(list: Addon[], resource: string, type: string, id: string) {
   return list.filter(
     (a) =>
@@ -277,6 +353,7 @@ export async function streams(list: Addon[], type: string, id: string) {
         .filter((s) => s.infoHash || /^(https?:|magnet:)/i.test(s.url || ''))
         .map((s) => ({
           ...s,
+          providerUrl: a.transportUrl,
           name: s.name || a.manifest.name,
           provider: a.manifest.name,
         }));
@@ -286,7 +363,13 @@ export async function streams(list: Addon[], type: string, id: string) {
     throw new Error('The stream add-ons could not be reached.');
   return loaded.flatMap((x) => (x.status === 'fulfilled' ? x.value : []));
 }
-export function streamSignature(s: Stream) {
+function signatureHash(content: string) {
+  let hash = 2166136261;
+  for (let i = 0; i < content.length; i++)
+    hash = Math.imul(hash ^ content.charCodeAt(i), 16777619);
+  return (hash >>> 0).toString(16);
+}
+function legacySignature(s: Stream) {
   // Store a comparison token instead of persisting a provider URL or credential.
   const content = [
     s.provider,
@@ -296,10 +379,40 @@ export function streamSignature(s: Stream) {
     s.fileIdx,
     !s.description && !s.title && !s.infoHash ? s.url?.split('?')[0] : '',
   ].join('|');
-  let hash = 2166136261;
-  for (let i = 0; i < content.length; i++)
-    hash = Math.imul(hash ^ content.charCodeAt(i), 16777619);
-  return (hash >>> 0).toString(16);
+  return signatureHash(content);
+}
+export function streamSignature(s: Stream) {
+  // Source lists may refresh peer counts and signed links between sessions.
+  const description = (s.description || s.title || '')
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*(?:👤|👥|seeders?\s*:)/i.test(line))
+    .join('\n')
+    .trim();
+  const file =
+    s.infoHash ||
+    s.behaviorHints?.filename ||
+    description ||
+    s.url?.split(/[?#]/)[0];
+  return (
+    'v2-' +
+    signatureHash(
+      [s.providerUrl, s.provider, s.name, file, s.fileIdx].join('|'),
+    )
+  );
+}
+export function matchesSavedStream(s: Stream, saved?: string) {
+  if (!saved) return false;
+  return (
+    saved ===
+    (saved.startsWith('v2-') ? streamSignature(s) : legacySignature(s))
+  );
+}
+export function preferredResumeSource(streams: Stream[], saved?: string) {
+  return (
+    streams.find((s) => matchesSavedStream(s, saved)) ||
+    streams.find(mp4Source) ||
+    streams[0]
+  );
 }
 export function magnet(s: Stream) {
   if (s.url?.startsWith('magnet:')) return s.url;
@@ -530,4 +643,61 @@ export async function rateTitle(authKey: string, m: Meta, status: Rating) {
     },
   );
   return response.rating?.status ?? null;
+}
+
+export async function accountIntegrations(authKey: string) {
+  const user = await result<{
+    _id: string;
+    trakt?: {created_at: number; expires_in: number};
+  }>('https://api.strem.io/api/getUser', {type: 'GetUser', authKey});
+  if (!user._id) throw new Error('Account unavailable');
+  const id = encodeURIComponent(user._id);
+  return {
+    calendar: 'https://www.strem.io/calendar/' + id + '.ics',
+    connect: 'https://www.strem.io/trakt/auth/' + id,
+    linked:
+      !!user.trakt &&
+      user.trakt.created_at + user.trakt.expires_in > Date.now() / 1000,
+  };
+}
+
+let traktSequence = 0;
+let traktWrite = Promise.resolve();
+export function reportTrakt(
+  authKey: string,
+  meta: Meta,
+  videoId: string,
+  playing: boolean,
+  time: number,
+  duration: number,
+) {
+  const event = {
+    eventName: playing ? 'traktPlaying' : 'traktPaused',
+    eventTime: Date.now(),
+    eventNumber: ++traktSequence,
+    app: {platform: 'vega', version: '0.1.0'},
+    player: {
+      libItemID: meta.id,
+      libItemType: meta.type,
+      libItemName: meta.name,
+      libItemVideoID: videoId,
+      libItemTimeOffset: Math.round(time * 1000),
+      libItemTimeDuration: Math.round(duration * 1000),
+      hasTrakt: true,
+    },
+  };
+  const send = traktWrite
+    .then(() =>
+      result<{success: boolean}>('https://api.strem.io/api/events', {
+        type: 'Events',
+        authKey,
+        events: [event],
+      }),
+    )
+    .then((reply) => {
+      if (!reply.success)
+        throw new Error('Could not report playback to Trakt.');
+    });
+  traktWrite = send.catch(() => {});
+  return send;
 }

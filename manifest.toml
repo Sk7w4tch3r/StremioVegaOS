@@ -51,3 +51,20 @@ id = "com.amazon.gipc.uuid.*"
 [offers]
 [[offers.service]]
 id = "com.amazon.gipc.uuid.*"
+
+# The on-device media engine serves byte ranges over a private loopback listener.
+[network-traffic-policy.cleartext]
+allowed-domains = ["127.0.0.1", "localhost", "[::1]"]
+
+[[message]]
+uri = "stremiovega://resume"
+sender-privileges = ["*"]
+receiver-privileges = ["self"]
+
+[[offers.message-target]]
+uris = ["stremiovega://resume"]
+uses-component = "com.stremio.vega.native.main"
+
+[[offers.module]]
+id = "/com.stremio.vega.native@IResume"
+includes-messages = ["stremiovega://resume"]

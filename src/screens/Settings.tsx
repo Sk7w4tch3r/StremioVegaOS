@@ -3,6 +3,7 @@ import {Text, TextInput, View, ScrollView} from 'react-native';
 import {languages, languageName} from '../api/languages';
 import {Choice} from '../components/Choice';
 import {dp, color} from '../components/tv';
+import {AccountIntegrations} from '../components/AccountIntegrations';
 export function Settings({
   catalogs,
   spotlightId,
@@ -19,6 +20,8 @@ export function Settings({
   seek,
   changeSeek,
   account,
+  traktEnabled,
+  changeTrakt,
   openAccount,
   play,
 }: {
@@ -39,11 +42,14 @@ export function Settings({
   toggle: () => void;
   seek: number;
   changeSeek: () => void;
-  account: boolean;
+  account: string;
+  traktEnabled: boolean;
+  changeTrakt: (value: boolean) => Promise<void>;
   openAccount: () => void;
   play: (url: string) => void;
 }) {
   const [pick, setPick] = useState<'audioLanguage' | 'subtitleLanguage'>();
+  const [integrations, showIntegrations] = useState(false);
   const [home, showHome] = useState(false);
   const [help, showHelp] = useState(false);
   const [showInput, show] = useState(false),
@@ -129,6 +135,20 @@ export function Settings({
             />
           ))}
         </View>
+      )}
+      {!!account && (
+        <Choice
+          label="Account integrations"
+          onPress={() => showIntegrations((v) => !v)}
+        />
+      )}
+      {!!account && integrations && (
+        <AccountIntegrations
+          key={account}
+          account={account}
+          enabled={traktEnabled}
+          change={changeTrakt}
+        />
       )}
       <Choice label="Home screen" onPress={() => showHome((v) => !v)} />
       {home && (

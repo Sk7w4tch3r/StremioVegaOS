@@ -23,9 +23,25 @@ import {TorrentEngine} from '@amazon-devices/torrentengine';
 import Storage from '@amazon-devices/react-native-async-storage__async-storage';
 import {languageCode, languageName} from '../api/languages';
 import {watchedEpisodes} from '../api/watched';
-import {Cue, parseCaptions} from '../api/captions';
-import {Stream, magnet, subtitles, Subtitle, Addon, Meta} from '../api/stremio';
+import {
+  movieTextTracks,
+  MovieTextTrack,
+  sampleAt,
+  sampleText,
+} from '../api/mp4Captions';
+import {Cue, parseCaptions, embeddedCaptionReader} from '../api/captions';
+import {
+  Stream,
+  magnet,
+  resumeSources,
+  mp4Source,
+  subtitles,
+  Subtitle,
+  Addon,
+  Meta,
+} from '../api/stremio';
 import {PlayerControl, MenuItem} from '../components/PlayerControl';
+import {CastMenu} from '../components/CastMenu';
 import {EpisodeCatalog} from '../components/EpisodeCatalog';
 import formatTime from './formatTime';
 import {dp} from '../components/tv';
@@ -33,6 +49,7 @@ import {dp} from '../components/tv';
 type Props = {
   stream: Stream;
   streams?: Stream[];
+  autoResumeSource?: boolean;
   onStream?: (s: Stream, offset: number) => void;
   episodes?: Meta['videos'];
   countdown?: number;
@@ -53,6 +70,11 @@ type Props = {
   seek?: number;
   title?: string;
   initialTime?: number;
+  onPlaybackState?: (
+    playing: boolean,
+    seconds: number,
+    duration: number,
+  ) => Promise<void>;
   onPosition?: (seconds: number, duration: number, finished?: boolean) => void;
 };
 export function Player({
@@ -63,8 +85,10 @@ export function Player({
   title,
   initialTime = 0,
   onPosition,
+  onPlaybackState,
   streams = [],
   onStream,
+  autoResumeSource = false,
   episodes = [],
   episodeId,
   onEpisode,
@@ -92,6 +116,7 @@ export function Player({
     | 'Playback speed'
     | 'Streams'
     | 'Episodes'
+    | 'Cast'
     | 'Options'
     | 'Volume';
   const [panel, setPanel] = useState<Panel>();
@@ -134,6 +159,32 @@ export function Player({
   const [external, setExternal] = useState<Subtitle>();
   const [cues, setCues] = useState<Cue[]>([]);
   const [clock, setClock] = useState(0);
+  const [embeddedTrack, setEmbeddedTrack] = useState<TextTrack>();
+  const [embeddedText, setEmbeddedText] = useState<string>();
+  const [movieTracks, setMovieTracks] = useState<MovieTextTrack[]>();
+  const [movieTrack, setMovieTrack] = useState<MovieTextTrack>();
+  const [movieText, setMovieText] = useState('');
+  useEffect(() => {
+    if (
+      !src ||
+      movieTracks ||
+      video.current?.textTracks?.length ||
+      panel !== 'Subtitles'
+    )
+      return;
+    const controller = new AbortController();
+    movieTextTracks(src, controller.signal)
+      .then((tracks) => {
+        if (!controller.signal.aborted) setMovieTracks(tracks);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setMovieTracks([]);
+          setSubStatus('Could not read embedded subtitles from this source.');
+        }
+      });
+    return () => controller.abort();
+  }, [src, panel, movieTracks]);
   const [delay, setDelay] = useState(0);
   const [size, setSize] = useState(18);
   const [heightPercent, setHeightPercent] = useState(12);
@@ -199,14 +250,21 @@ export function Player({
     };
   }, [panel, addons, mediaType, episodeId, stream, subtitleLanguage]);
   useEffect(() => {
-    if (!external) return;
-    const timer = setInterval(
-      () => setClock(video.current?.currentTime || 0),
-      150,
-    );
+    if (!external && !embeddedTrack && !movieTrack) return;
+    const embeddedCaptionAt = embeddedCaptionReader();
+    const timer = setInterval(() => {
+      const time = video.current?.currentTime || 0;
+      if (embeddedTrack) {
+        const list = embeddedTrack.cues as unknown as Parameters<
+          typeof embeddedCaptionAt
+        >[0];
+        const text = list ? embeddedCaptionAt(list, time - delay) : undefined;
+        setEmbeddedText(text);
+      } else setClock(time);
+    }, 150);
     return () => clearInterval(timer);
-  }, [external]);
-  const captionText = React.useMemo(
+  }, [external, embeddedTrack, movieTrack, delay]);
+  const externalText = React.useMemo(
     () =>
       cues
         .filter((c) => c.start <= clock - delay && c.end > clock - delay)
@@ -214,6 +272,27 @@ export function Player({
         .join('\n'),
     [clock, delay, cues],
   );
+  const currentSample = sampleAt(movieTrack, clock - delay);
+  useEffect(() => {
+    const controller = new AbortController();
+    setMovieText(currentSample?.text || '');
+    if (currentSample && currentSample.text === undefined) {
+      sampleText(src, currentSample, controller.signal)
+        .then((value) => {
+          if (!controller.signal.aborted) setMovieText(value);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted)
+            setSubStatus('Could not read the embedded subtitle cue.');
+        });
+    }
+    return () => controller.abort();
+  }, [src, currentSample]);
+  const captionText = movieTrack
+    ? movieText
+    : external
+    ? externalText
+    : embeddedText;
   async function chooseExternal(sub: Subtitle) {
     subtitleRequest.current?.abort();
     const controller = new AbortController();
@@ -229,6 +308,9 @@ export function Player({
       for (const t of subtitleList) t.mode = 'disabled';
       automaticTracks.current.subtitles = true;
       setCues(parsed);
+      setEmbeddedTrack(undefined);
+      setEmbeddedText(undefined);
+      setMovieTrack(undefined);
       setExternal(sub);
       setCc(false);
       setDelay(0);
@@ -253,9 +335,45 @@ export function Player({
     return () => sub.remove();
   }, [panel]);
   const latest = useRef({time: 0, duration: 0}),
-    resume = useRef(initialTime),
+    resume = useRef(
+      Number.isFinite(initialTime) && initialTime > 0 ? initialTime : 0,
+    ),
     lastWrite = useRef(0),
     ended = useRef(false);
+  const resumeAttempt = useRef({count: 0, at: 0, matchedAt: -1});
+  const [waitingForResume, setWaitingForResume] = useState(resume.current > 0);
+  const [resumeDelayed, setResumeDelayed] = useState(false);
+  const alternatives = React.useMemo(
+    () => resumeSources(streams, stream),
+    [streams, stream],
+  );
+  const triedAlternate = useRef(false);
+  function finishResume() {
+    resume.current = 0;
+    setWaitingForResume(false);
+    setResumeDelayed(false);
+  }
+  const report = useRef(onPlaybackState);
+  report.current = onPlaybackState;
+  const reported = useRef<boolean | undefined>(undefined);
+  function reportPlayback(active: boolean, ending = false, force = false) {
+    const v = video.current;
+    const t = ending
+      ? latest.current.duration
+      : v?.currentTime ?? latest.current.time;
+    const d = v?.duration || latest.current.duration;
+    if (
+      resume.current > 0 ||
+      !report.current ||
+      !(d > 0) ||
+      !Number.isFinite(d) ||
+      !Number.isFinite(t) ||
+      (!force && reported.current === active)
+    )
+      return;
+    reported.current = active;
+    report.current(active, t, d).catch(() => {});
+  }
   const checkpoint = useRef(onPosition);
   checkpoint.current = onPosition;
   const wake = useCallback(() => {
@@ -266,6 +384,7 @@ export function Player({
   function save() {
     const s = latest.current;
     if (
+      resume.current === 0 &&
       !ended.current &&
       s.time > 0 &&
       s.duration > 0 &&
@@ -275,16 +394,22 @@ export function Player({
       checkpoint.current?.(s.time, s.duration);
     }
   }
-  useEffect(() => () => save(), []);
+  useEffect(
+    () => () => {
+      save();
+      reportPlayback(false);
+    },
+    [],
+  );
   useEffect(() => {
     const uri = magnet(stream);
     try {
-      const addr = uri
+      const address = uri
         ? TorrentEngine.openStream(uri, stream.fileIdx ?? -1)
         : stream.url;
-      if (!addr || !/^https?:\/\//.test(addr))
-        throw new Error(addr || 'No playable URL');
-      setSrc(addr);
+      if (!address || !/^https?:\/\//.test(address))
+        throw new Error(address || 'No playable URL');
+      setSrc(address);
     } catch (e) {
       say(String(e));
     }
@@ -293,10 +418,10 @@ export function Player({
     };
   }, [stream]);
   useEffect(() => {
-    if (!visible || paused || notice || panel) return;
+    if (!visible || paused || notice || panel || waitingForResume) return;
     const timer = setTimeout(() => show(false), 6000);
     return () => clearTimeout(timer);
-  }, [visible, paused, notice, activity, panel]);
+  }, [visible, paused, notice, activity, panel, waitingForResume]);
   const openingAt = useRef(Date.now());
   function update() {
     const v = video.current;
@@ -323,6 +448,7 @@ export function Player({
         );
         if (track) {
           for (const t of tracks) t.mode = t === track ? 'showing' : 'disabled';
+          setEmbeddedTrack(track);
           automaticTracks.current.subtitles = true;
         }
       }
@@ -346,13 +472,70 @@ export function Player({
           : message,
       );
     }
-    if (d > 0 && resume.current > 0) {
-      const offset = resume.current;
-      resume.current = 0;
-      if (offset < d) v.currentTime = offset;
-      return;
+    if (resume.current > 0) {
+      const target = resume.current;
+      const now = Date.now();
+      const attempt = resumeAttempt.current;
+      const ready = d > target && (v.readyState >= 2 || t > 0);
+      const landed =
+        ready &&
+        attempt.count > 0 &&
+        !v.seeking &&
+        t >= target - Math.min(3, target / 2) &&
+        t <= target + Math.min(30, Math.max(5, (now - attempt.at) / 1000 + 3));
+      if (landed) {
+        if (attempt.matchedAt < 0) attempt.matchedAt = now;
+        // A bridge can echo the requested time before the demuxer lands.
+        if (now - attempt.matchedAt >= 500) finishResume();
+      } else {
+        attempt.matchedAt = -1;
+        if (
+          ready &&
+          !v.seeking &&
+          attempt.count < 3 &&
+          (attempt.count === 0 || now - attempt.at >= 5000)
+        ) {
+          attempt.count++;
+          attempt.at = now;
+          try {
+            v.currentTime = target;
+          } catch {
+            /* Retry after the stream becomes seekable. */
+          }
+        }
+      }
+      if (resume.current > 0) {
+        if (
+          autoResumeSource &&
+          onStream &&
+          !panel &&
+          !landed &&
+          !v.seeking &&
+          attempt.count >= 3 &&
+          now - attempt.at >= 5000 &&
+          !triedAlternate.current
+        ) {
+          const alternative = alternatives.find(
+            (s) =>
+              stream.providerUrl &&
+              s.providerUrl === stream.providerUrl &&
+              /^https?:\/\//i.test(s.url || '') &&
+              mp4Source(s),
+          );
+          if (alternative) {
+            triedAlternate.current = true;
+            onStream(alternative, target);
+            return;
+          }
+        }
+        setPos(Math.floor(t));
+        setDuration(Math.floor(d));
+        if (now - openingAt.current >= 15000) setResumeDelayed(true);
+        return;
+      }
     }
     latest.current = {time: t, duration: d};
+    if (!v.paused && t > 0 && !ended.current) reportPlayback(true);
     setPos(Math.floor(t));
     setDuration(Math.floor(d));
     if (t > 0 && Date.now() - lastWrite.current > 15000) {
@@ -383,7 +566,9 @@ export function Player({
     const v = video.current;
     if (target === undefined || !v) return;
     v.currentTime = target;
+    if (resume.current > 0) finishResume();
     latest.current.time = target;
+    reportPlayback(!v.paused, false, true);
     setPos(Math.floor(target));
   }
   useEffect(
@@ -463,6 +648,10 @@ export function Player({
     automaticTracks.current.subtitles = true;
     subtitleRequest.current?.abort();
     subtitleRequest.current = null;
+    setMovieTrack(undefined);
+    setEmbeddedTrack(track);
+    setEmbeddedText(undefined);
+    setDelay(0);
     setExternal(undefined);
     setCues([]);
     for (const t of subtitleList) t.mode = t === track ? 'showing' : 'disabled';
@@ -527,9 +716,11 @@ export function Player({
           src={src}
           controls={false}
           autoplay
-          showCaptions={cc}
+          showCaptions={cc && embeddedText === undefined}
           scalingmode={scale}
           onLoadedMetadata={update}
+          onCanPlay={update}
+          onSeeked={update}
           onTimeUpdate={update}
           onPlaying={() => {
             say('');
@@ -537,11 +728,14 @@ export function Player({
           }}
           onPause={() => {
             setPaused(true);
+            reportPlayback(false);
             wake();
             save();
           }}
           onEnded={() => {
+            if (ended.current || resume.current > 0) return;
             ended.current = true;
+            reportPlayback(false, true, true);
             checkpoint.current?.(0, latest.current.duration, true);
             onFinish.current();
           }}
@@ -648,6 +842,35 @@ export function Player({
               paddingBottom: dp(4),
               backgroundColor: 'rgba(0,0,0,0.84)',
             }}>
+            {waitingForResume && (
+              <View>
+                <Text style={{color: 'white', fontSize: dp(12)}}>
+                  {resumeDelayed
+                    ? 'Still waiting for this source to seek to '
+                    : 'Resuming at '}
+                  {formatTime(resume.current * 1000)}
+                  {resumeDelayed ? '. Your saved position is kept.' : '…'}
+                </Text>
+                {resumeDelayed && onStream && (
+                  <View style={{flexDirection: 'row'}}>
+                    {alternatives.length > 0 && (
+                      <MenuItem
+                        first
+                        label={
+                          'Try another source at ' +
+                          formatTime(resume.current * 1000)
+                        }
+                        onPress={() => setPanel('Streams')}
+                      />
+                    )}
+                    <MenuItem
+                      label="Play from the beginning"
+                      onPress={() => onStream(stream, 0)}
+                    />
+                  </View>
+                )}
+              </View>
+            )}
             {!!notice && (
               <Text
                 style={{
@@ -674,7 +897,7 @@ export function Player({
               <Pressable
                 accessibilityRole="adjustable"
                 accessibilityLabel="Playback position"
-                hasTVPreferredFocus
+                hasTVPreferredFocus={!resumeDelayed}
                 onPress={
                   pendingSeek.current === undefined ? toggle : finishSeek
                 }
@@ -836,7 +1059,8 @@ export function Player({
           </View>
         </>
       )}
-      {autoNext &&
+      {!waitingForResume &&
+        autoNext &&
         !panel &&
         !paused &&
         duration > 0 &&
@@ -898,17 +1122,23 @@ export function Player({
                 />
               ) : (
                 <FlatList
-                  data={streams}
+                  data={waitingForResume ? alternatives : streams}
                   keyExtractor={(_, i) => String(i)}
                   renderItem={({item, index}) => (
                     <MenuItem
                       first={index === 0}
-                      label={item.name || 'Stream ' + (index + 1)}
+                      label={
+                        (waitingForResume && mp4Source(item) ? 'MP4 · ' : '') +
+                        (item.name || 'Stream ' + (index + 1))
+                      }
                       detail={item.description || item.title}
                       onPress={() => {
                         setPanel(undefined);
                         if (item !== stream)
-                          onStream?.(item, latest.current.time);
+                          onStream?.(
+                            item,
+                            resume.current || latest.current.time,
+                          );
                       }}
                     />
                   )}
@@ -945,11 +1175,18 @@ export function Player({
                 <>
                   <MenuItem label="Off" onPress={() => chooseSub()} />
                   {!!subStatus && <Text style={styles.time}>{subStatus}</Text>}
-                  {external && (
+                  {(movieTrack || external || embeddedText !== undefined) && (
                     <>
                       <Text style={styles.time}>
-                        {external.lang} · {external.provider || 'Stream'} ·
-                        Delay {delay.toFixed(1)} s
+                        {external
+                          ? external.lang +
+                            ' · ' +
+                            (external.provider || 'Stream')
+                          : (movieTrack && languageName(movieTrack.language)) ||
+                            embeddedTrack?.label ||
+                            embeddedTrack?.language ||
+                            'Embedded'}{' '}
+                        · Delay {delay.toFixed(1)} s
                       </Text>
                       <MenuItem
                         label="Subtitles earlier"
@@ -973,6 +1210,21 @@ export function Player({
                       />
                     </>
                   )}
+                  {movieTracks?.map((track) => (
+                    <MenuItem
+                      key={'mp4-' + track.id}
+                      label={
+                        (movieTrack === track ? '✓  ' : '') +
+                        languageName(track.language) +
+                        ' · Embedded'
+                      }
+                      onPress={() => {
+                        chooseSub();
+                        setMovieTrack(track);
+                        setClock(video.current?.currentTime || 0);
+                      }}
+                    />
+                  ))}
                   {subtitleList.map((t, i) => (
                     <MenuItem
                       key={i}
@@ -1049,8 +1301,21 @@ export function Player({
                   )}
                 </View>
               )}
+              {panel === 'Cast' && (
+                <CastMenu
+                  url={stream.url || src}
+                  position={() => video.current?.currentTime || 0}
+                  transferred={() => video.current?.pause()}
+                />
+              )}
               {panel === 'Options' && (
                 <>
+                  {src.startsWith('https://') && (
+                    <MenuItem
+                      label="Cast to a device"
+                      onPress={() => setPanel('Cast')}
+                    />
+                  )}
                   <MenuItem
                     label={'Video size · ' + scale}
                     onPress={() => {

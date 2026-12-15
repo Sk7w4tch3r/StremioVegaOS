@@ -7,8 +7,24 @@ An unofficial, **work-in-progress** Stremio client for Fire TV devices running A
 - Sign in with a Stremio account, browse catalogs, search, and open your library and Continue Watching row inside the app.
 - Select a season, episode, and stream. During playback, open the episode drawer to switch episodes.
 - Focus the timeline and press Left or Right to seek. Hold the button to move faster. The player also has audio and subtitle controls.
+- Resume on the Mac after watching on Fire TV, or the other way around. When the countdown ends, the player looks for the same source on the next episode. Cancel the countdown to stop, or select a source manually if the previous provider is unavailable.
+- Resume keeps your bookmark until the player reaches it. If the saved source repeatedly rejects the seek, the **Resume** button can try an MP4 for the same episode from the same add-on. When you pick a stream yourself, **Try another source at…** lets you switch at the saved time.
+- Adjust timing, size and vertical position for external subtitles and embedded tracks that expose text cues. Other embedded tracks use Vega’s caption renderer.
+- In **Settings → Account integrations**, scan the release-calendar QR code on your phone. If your account is linked to Trakt, you can opt in to sharing playback from this TV.
+- In **Player → Options → Cast to a device**, select a Google Cast receiver for a direct HTTPS stream. The receiver must be able to open the URL. Handoff still needs verification on physical Google Cast hardware.
 
-Playback depends on the stream, codec, and device. Casting, full desktop-player parity, and publishing titles to the Fire TV Home Continue Watching row are still outstanding. Cross-device resume and automatic transitions between episodes need more device testing.
+### Verification and remaining work
+
+| Feature | Current status |
+| --- | --- |
+| Continue Watching and next episode | Tested with a three-episode sample on a physical Fire TV and Stremio for macOS. The TV resumed Chapter 1, advanced to Chapter 2, and the Mac resumed Chapter 2 at 00:24 of 00:36. |
+| Resume across sources | Tested on two episodes on a physical Fire TV. The player retained the original bookmarks across failed seeks, resumed both episodes on alternate sources, and reopened both through their resume links. Some original sources still reject seeking. |
+| Add-on sync | A test add-on installed on the Mac appeared on Fire TV. Removing it on the TV also removed its streams from the Mac. |
+| Local HTTP playback | Verified video and seeking on the TV through the loopback media path. Individual codecs and stream formats still depend on the device. |
+| YouTube trailers | YouTube links open through the system URL handler. On the test Fire TV the web handler is Silk. The native YouTube launch test opened its Home screen. |
+| Trakt | Ordered playback events have automated coverage. Updating a real linked Trakt history still needs an end-to-end check. |
+| Fire TV Home and Appstore | The launcher row requires a catalog integrated with Amazon. The Appstore submission is pending. [Amazon Watch Activity](https://developer.amazon.com/docs/vega/2.0/watch-activity) |
+
 
 ## Get started
 
@@ -34,7 +50,7 @@ Type-check the app, run the tests, and build an installable package with its Jav
 ```sh
 npx --no-install tsc --noEmit
 npm test -- --runInBand
-npx --no-install react-native build-vega --target armv7 --build-type Release --build-number 16 --use-system-js-bundles true
+npx --no-install react-native build-vega --target armv7 --build-type Release --build-number 31 --use-system-js-bundles true
 ```
 
 For a device install, enable Developer Mode and network debugging on your Vega Fire TV. Connect your computer to the same network and replace the example address with the TV's IP. If multiple devices are connected, specify the intended device with the Vega CLI's `-d` option when installing and launching.
@@ -64,4 +80,4 @@ To contribute code, fork the repository, create a branch, and make a focused cha
 
 This community project uses Stremio as its design reference. Stremio branding and third-party assets belong to their respective owners. The player time formatter comes from Stremio Web, and parts of the TV layout and artwork are based on the Stremio Android TV interface. [Stremio Web source](https://github.com/Stremio/stremio-web) · [Included Stremio Web license](vendor/stremio-web/LICENSE.md)
 
-The interface uses Plus Jakarta Sans. The native torrent engine uses the anacrolix Go torrent library. [Font license](vendor/plus-jakarta-sans/OFL.txt) · [anacrolix/torrent](https://github.com/anacrolix/torrent)
+The interface uses Plus Jakarta Sans. The native torrent engine uses anacrolix/torrent, and receiver discovery and handoff use go-chromecast. [Font license](vendor/plus-jakarta-sans/OFL.txt) · [anacrolix/torrent](https://github.com/anacrolix/torrent) · [go-chromecast](https://github.com/vishen/go-chromecast)

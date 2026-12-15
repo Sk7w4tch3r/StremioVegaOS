@@ -28,6 +28,7 @@ import {SignIn} from './screens/SignIn';
 import {
   continueWatching,
   localHistory,
+  resumeTarget,
   savePosition,
   syncPosition,
   ResumeTitle,
@@ -64,6 +65,7 @@ export function App() {
     genre: string;
   }>();
   const [streamOffset, setStreamOffset] = useState<number>();
+  const [autoResumeSource, setAutoResumeSource] = useState(false);
   const [playerSession, setPlayerSession] = useState(0);
   const [captions, setCaptions] = useState(true),
     [seek, setSeek] = useState(10);
@@ -138,6 +140,25 @@ export function App() {
       say('Could not save search history.'),
     );
   }
+  const [traktScope, setTraktScope] = useState('');
+  useEffect(() => {
+    let live = true;
+    setTraktScope('');
+    if (scope && key)
+      Storage.getItem('trakt.enabled.' + scope)
+        .then(async (v) => {
+          if (
+            v === 'true' &&
+            (await api.accountIntegrations(key)).linked &&
+            live
+          )
+            setTraktScope(scope);
+        })
+        .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [scope, key]);
   const [history, setHistory] = useState<ResumeTitle[]>([]);
   const [episodeHistory, setEpisodeHistory] = useState<ResumeTitle[]>([]);
   const [historyError, setHistoryError] = useState('');
@@ -167,7 +188,7 @@ export function App() {
           .filter((row) => row.pendingSync)
           .sort((a, b) => a.modified - b.modified)) {
           try {
-            await syncPosition(scope, key, mark);
+            await syncPosition(scope, key, mark, list);
           } catch {
             if (live)
               setHistoryError(
@@ -225,7 +246,21 @@ export function App() {
       live = false;
     };
   }, [key]);
+  const streamRequest = React.useRef({sequence: 0});
+  const [checkingProgress, setCheckingProgress] = useState(false);
+  const [uncheckedStream, setUncheckedStream] = useState<api.Stream>();
+  useEffect(() => {
+    const request = streamRequest.current;
+    setCheckingProgress(false);
+    setUncheckedStream(undefined);
+    return () => {
+      request.sequence++;
+    };
+  }, [scope, key, selected, episode]);
   const back = useCallback(() => {
+    streamRequest.current.sequence++;
+    setCheckingProgress(false);
+    advance.current = undefined;
     if (trailer) setTrailer(undefined);
     else if (activeAddon) setActiveAddon(undefined);
     else if (playing) play(undefined);
@@ -252,7 +287,15 @@ export function App() {
       if (selected) {
         if (episode) {
           const v = await api.streams(list, selected.type, episode);
-          if (live) setStreams(v);
+          if (live) {
+            setStreams(v);
+            const request = advance.current;
+            if (request?.id === episode) {
+              advance.current = undefined;
+              const match = api.nextEpisodeStream(request.previous, v);
+              if (match) startStream(match, 0);
+            }
+          }
         } else if (selected.type !== 'series' && live) setEpisode(selected.id);
       } else if (page === 'Library' && key) {
         const rows = await api.libraryRecords(key);
@@ -286,7 +329,7 @@ export function App() {
     setDetail(selected);
     if (selected)
       api
-        .details(selected)
+        .details(selected, list)
         .then((m) => {
           if (live) setDetail(m);
         })
@@ -294,7 +337,7 @@ export function App() {
     return () => {
       live = false;
     };
-  }, [selected]);
+  }, [selected, list]);
   const meta = detail?.id === selected?.id ? detail : selected;
   const currentVideo = meta?.videos?.find((v) => v.id === episode);
   const perEpisode = React.useMemo(() => {
@@ -310,33 +353,60 @@ export function App() {
     }
     return map;
   }, [selected, history, episodeHistory]);
-  function startStream(s: api.Stream, offset?: number) {
+  function startStream(s: api.Stream, offset?: number, autoRecover = false) {
+    setAutoResumeSource(autoRecover);
     setStreamOffset(offset);
     setPlayerSession((n) => n + 1);
     play(s);
   }
+  async function openEpisodeStream(stream: api.Stream, autoRecover = false) {
+    const request = ++streamRequest.current.sequence;
+    setUncheckedStream(undefined);
+    setCheckingProgress(false);
+    const cached = perEpisode.get(episode);
+    if (cached || !selected || !episode || !scope) {
+      startStream(stream, cached?.offset ?? 0, autoRecover);
+      return;
+    }
+    // A title can be opened from Search or Library before Home has loaded
+    // Continue Watching. Resolve this episode before allowing any new writes.
+    setCheckingProgress(true);
+    const [stored, cloud] = await Promise.allSettled([
+      localHistory(scope),
+      key ? api.getLibraryItem(key, selected.id) : Promise.resolve(undefined),
+    ]);
+    if (request !== streamRequest.current.sequence) return;
+    setCheckingProgress(false);
+    const rows = stored.status === 'fulfilled' ? stored.value : [];
+    const accountItem = cloud.status === 'fulfilled' ? cloud.value : undefined;
+    const matching = rows.filter(
+      (r) =>
+        r.type === selected.type &&
+        r.id === selected.id &&
+        r.videoId === episode,
+    );
+    const sameEpisode =
+      accountItem &&
+      (accountItem.state?.video_id || accountItem._id) === episode;
+    const mark = continueWatching(
+      sameEpisode ? [accountItem] : [],
+      matching,
+    )[0];
+    if (
+      !mark &&
+      (cloud.status === 'rejected' || stored.status === 'rejected')
+    ) {
+      setUncheckedStream(stream);
+      say(
+        'Could not check the saved position. Select the source again to retry.',
+      );
+      return;
+    }
+    startStream(stream, mark?.offset ?? 0, autoRecover);
+  }
   const advance = React.useRef<{id: string; previous: api.Stream} | undefined>(
     undefined,
   );
-  useEffect(() => {
-    const request = advance.current;
-    if (
-      !request ||
-      request.id !== episode ||
-      busy ||
-      !streams.length ||
-      !selected ||
-      playing
-    )
-      return;
-    advance.current = undefined;
-    const compatible = streams.filter(
-      (s) => s.provider === request.previous.provider,
-    );
-    const match =
-      compatible.find((s) => s.name === request.previous.name) || compatible[0];
-    if (match) startStream(match, 0);
-  }, [streams, episode, busy, selected, playing]);
   const submitSearch = () => {
     const value = entry.trim();
     if (/^(https?:\/\/|magnet:\?)/i.test(value)) startStream({url: value});
@@ -349,6 +419,10 @@ export function App() {
     }
   };
   const go = (p: Page) => {
+    streamRequest.current.sequence++;
+    setCheckingProgress(false);
+    setIncoming(undefined);
+    setResumeMessage('');
     advance.current = undefined;
     setStartingGenre(undefined);
     setTrailer(undefined);
@@ -359,18 +433,80 @@ export function App() {
     if (p === 'Home') refreshHistory((v) => v + 1);
     setPage(p);
   };
-  async function openTrailer(m: api.Meta) {
-    const info = m.trailerStreams?.[0];
-    if (info?.url && /^https?:\/\//i.test(info.url)) {
-      setTrailer({url: info.url, name: m.name + ' · Trailer'});
-      return;
+  const [incoming, setIncoming] = useState<{type: string; id: string}>();
+  const [resumeMessage, setResumeMessage] = useState('');
+  useEffect(() => {
+    let live = true,
+      received = false;
+    function receive(url: string) {
+      const target = resumeTarget(url);
+      if (!target) return;
+      received = true;
+      go('Home');
+      setIncoming(target);
     }
-    const yt =
-      info?.ytId ||
-      m.trailers?.find((t) => t.type.toLowerCase() === 'trailer')?.source;
-    if (!yt || !/^[a-zA-Z0-9_-]{11}$/.test(yt))
-      throw new Error('No playable trailer for this title.');
-    await Linking.openURL('https://www.youtube.com/watch?v=' + yt);
+    const sub = Linking.addEventListener('url', (e) => receive(e.url));
+    Linking.getInitialURL()
+      .then((url) => {
+        if (live && !received && url) receive(url);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+      sub.remove();
+    };
+  }, []);
+  useEffect(() => {
+    if (!incoming || !scope) return;
+    let live = true;
+    async function open(target: {id: string; type: string}) {
+      const [local, remote] = await Promise.all([
+        localHistory(scope),
+        key
+          ? api.getLibraryItem(key, target.id).catch(() => undefined)
+          : undefined,
+      ]);
+      const item = continueWatching(remote ? [remote] : [], local).find(
+        (r) => r.id === target.id && r.type === target.type,
+      );
+      if (!live) return;
+      if (!item) {
+        setResumeMessage('This title is no longer in Continue Watching.');
+        return;
+      }
+      let stream: api.Stream | undefined;
+      if (item.offset > 0) {
+        const sources = key ? await api.addons(key).catch(() => list) : list;
+        const choices = await api
+          .streams(sources, item.type, item.videoId)
+          .catch(() => []);
+        stream = api.preferredResumeSource(choices, item.lastStream);
+      }
+      if (!live) return;
+      setHistory((rows) => [
+        item,
+        ...rows.filter((r) => r.id !== item.id || r.type !== item.type),
+      ]);
+      resume(item);
+      if (stream) startStream(stream, item.offset, true);
+    }
+    open(incoming)
+      .catch(() => {
+        if (live)
+          setResumeMessage('Could not open this title from Continue Watching.');
+      })
+      .finally(() => {
+        if (live) setIncoming(undefined);
+      });
+    return () => {
+      live = false;
+    };
+  }, [scope, key, incoming, list, resume]);
+  async function openTrailer(m: api.Meta) {
+    const target = api.trailerTarget(m);
+    if (!target) throw new Error('No playable trailer for this title.');
+    if (target.external) await Linking.openURL(target.url);
+    else setTrailer({url: target.url, name: m.name + ' · Trailer'});
   }
   async function changeItem(
     title: api.Meta,
@@ -400,6 +536,7 @@ export function App() {
           stream={playing}
           streams={streams}
           onStream={startStream}
+          autoResumeSource={autoResumeSource}
           episodes={meta?.videos}
           episodeId={episode}
           countdown={countdown}
@@ -407,6 +544,12 @@ export function App() {
           mediaType={selected?.type}
           audioLanguage={audioLanguage}
           subtitleLanguage={subtitleLanguage}
+          onPlaybackState={
+            scope && key && traktScope === scope && selected && episode
+              ? (active, t, d) =>
+                  api.reportTrakt(key, selected, episode, active, t, d)
+              : undefined
+          }
           watchedField={
             records.find((r) => r._id === selected?.id)?.state?.watched
           }
@@ -457,7 +600,7 @@ export function App() {
             savePosition(scope, position)
               .then(() =>
                 key
-                  ? syncPosition(scope, key, position).catch(() =>
+                  ? syncPosition(scope, key, position, list).catch(() =>
                       setHistoryError(
                         'Progress saved on this TV. Account sync will retry.',
                       ),
@@ -495,7 +638,15 @@ export function App() {
                 }}
                 captions={captions}
                 seek={seek}
-                account={!!key}
+                account={key}
+                traktEnabled={!!scope && traktScope === scope}
+                changeTrakt={async (enabled) => {
+                  await Storage.setItem(
+                    'trakt.enabled.' + scope,
+                    String(enabled),
+                  );
+                  setTraktScope(enabled ? scope : '');
+                }}
                 audioLanguage={audioLanguage}
                 subtitleLanguage={subtitleLanguage}
                 chooseLanguage={async (which, code) => {
@@ -554,11 +705,16 @@ export function App() {
                 key={page}
                 search={() => go('Search')}
                 list={list}
-                open={select}
+                open={(item) => {
+                  setIncoming(undefined);
+                  select(item);
+                }}
                 discover={page === 'Discover' || page === 'Library'}
                 history={page === 'Home' ? history : undefined}
                 resume={resume}
-                historyError={page === 'Home' ? historyError : ''}
+                historyError={
+                  page === 'Home' ? resumeMessage || historyError : ''
+                }
                 records={records}
                 startingGenre={startingGenre}
                 spotlightId={spotlightId}
@@ -588,7 +744,7 @@ export function App() {
                       (r) => r.id !== item.id || r.type !== item.type,
                     ),
                   );
-                  if (key) await syncPosition(scope, key, mark);
+                  if (key) await syncPosition(scope, key, mark, list);
                 }}
                 saved={page === 'Library' ? cards : undefined}
               />
@@ -631,15 +787,24 @@ export function App() {
                 changeLibrary={
                   key ? (change) => changeItem(selected, change) : undefined
                 }
-                busy={busy}
-                notice={notice}
+                busy={busy || checkingProgress}
+                notice={checkingProgress ? 'Checking saved position…' : notice}
                 back={back}
-                open={startStream}
+                playFromStart={
+                  uncheckedStream
+                    ? () => {
+                        streamRequest.current.sequence++;
+                        startStream(uncheckedStream, 0);
+                        setUncheckedStream(undefined);
+                      }
+                    : undefined
+                }
+                open={openEpisodeStream}
                 choose={setEpisode}
               />
             ) : (
               <ScrollView
-                key={page}
+                key={activeAddon?.transportUrl || page}
                 style={{flex: 1, padding: 24}}
                 keyboardShouldPersistTaps="handled">
                 <Text style={title}>{page}</Text>
@@ -694,6 +859,7 @@ export function App() {
                         )}
                         <Choice
                           label="Back"
+                          first
                           onPress={() => setActiveAddon(undefined)}
                         />
                       </View>
@@ -755,7 +921,10 @@ export function App() {
                             renderItem={({item}) => (
                               <Poster
                                 item={item}
-                                open={select}
+                                open={(item) => {
+                                  setIncoming(undefined);
+                                  select(item);
+                                }}
                                 focus={() => {}}
                               />
                             )}
@@ -776,7 +945,10 @@ export function App() {
                         <Poster
                           key={m.type + m.id}
                           item={m}
-                          open={select}
+                          open={(item) => {
+                            setIncoming(undefined);
+                            select(item);
+                          }}
                           focus={() => {}}
                         />
                       ))}

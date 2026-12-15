@@ -10,7 +10,13 @@ import {
   BackHandler,
   Linking,
 } from 'react-native';
-import {Meta, Stream, streamSignature, LibraryRecord} from '../api/stremio';
+import {
+  Meta,
+  Stream,
+  preferredResumeSource,
+  matchesSavedStream,
+  LibraryRecord,
+} from '../api/stremio';
 import {getRating, rateTitle, type Rating} from '../api/stremio';
 import {ShareCode} from '../components/ShareCode';
 import {watchedEpisodes} from '../api/watched';
@@ -34,7 +40,8 @@ type Props = {
   record?: LibraryRecord;
   changeLibrary?: (change: (row: LibraryRecord) => boolean) => Promise<void>;
   back: () => void;
-  open: (s: Stream) => void;
+  open: (s: Stream, resumeAutomatically?: boolean) => void;
+  playFromStart?: () => void;
   choose: (id: string) => void;
 };
 export function TitleDetails({
@@ -53,6 +60,7 @@ export function TitleDetails({
   changeLibrary,
   back,
   open,
+  playFromStart,
   choose,
 }: Props) {
   const [share, setShare] = useState(false);
@@ -190,9 +198,9 @@ export function TitleDetails({
   ]
     .filter(Boolean)
     .join('      ');
-  const main =
-    filtered.find((s) => progress?.lastStream === streamSignature(s)) ||
-    filtered[0];
+  const main = left
+    ? preferredResumeSource(filtered, progress?.lastStream)
+    : filtered[0];
   return (
     <View style={{flex: 1, backgroundColor: '#100e1b'}}>
       {!!art && (
@@ -249,7 +257,7 @@ export function TitleDetails({
             accessibilityRole="button"
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            onPress={() => open(main)}
+            onPress={() => open(main, !!left)}
             style={{
               paddingVertical: dp(8),
               paddingHorizontal: dp(16),
@@ -484,7 +492,7 @@ export function TitleDetails({
                         first={index === 0}
                         label={
                           (item.name || 'Stream').replace(/\n/g, ' ') +
-                          (progress?.lastStream === streamSignature(item)
+                          (matchesSavedStream(item, progress?.lastStream)
                             ? '   ·   Last used'
                             : '')
                         }
@@ -509,6 +517,9 @@ export function TitleDetails({
                 choose(id);
               }}
             />
+          )}
+          {playFromStart && (
+            <MenuItem label="Play from the beginning" onPress={playFromStart} />
           )}
           {notice || busy || (episode && !streams.length) ? (
             <Text style={s.line}>

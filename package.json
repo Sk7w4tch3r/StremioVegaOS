@@ -24,6 +24,8 @@
     "@amazon-devices/react-native-w3cmedia": "~2.3.0",
     "@amazon-devices/torrentengine": "file:modules",
     "base64-js": "1.5.1",
+    "fast-text-encoding": "1.0.6",
+    "mp4box": "2.6.0",
     "pako": "2.1.0",
     "qrcode-generator": "1.4.4",
     "react": "19.2.0",
@@ -35,6 +37,7 @@
   "devDependencies": {
     "@amazon-devices/eslint-plugin-kepler": "^0.1.8",
     "@amazon-devices/kepler-cli-platform": "^0",
+    "@babel/plugin-transform-class-static-block": "^7.29.14",
     "@react-native-community/cli": "20.0.0",
     "@react-native/babel-preset": "0.83.0",
     "@react-native/eslint-config": "0.83.0",
