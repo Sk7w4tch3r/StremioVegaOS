@@ -37,6 +37,7 @@ export type Stream = {
   fileIdx?: number;
   behaviorHints?: {
     filename?: string;
+    bingeGroup?: string;
     videoHash?: string;
     videoSize?: number;
   };
@@ -76,7 +77,13 @@ export function nextEpisodeStream(previous: Stream, streams: Stream[]) {
   const compatible = streams.filter(
     (s) => s.providerUrl === previous.providerUrl && (s.url || s.infoHash),
   );
-  return compatible.find((s) => s.name === previous.name) || compatible[0];
+  // Add-ons give sources of the same release and quality the same group.
+  const group = previous.behaviorHints?.bingeGroup;
+  return (
+    (group && compatible.find((s) => s.behaviorHints?.bingeGroup === group)) ||
+    compatible.find((s) => s.name === previous.name) ||
+    compatible[0]
+  );
 }
 
 export function trailerTarget(meta: Meta) {
