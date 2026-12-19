@@ -35,7 +35,11 @@ export type Stream = {
   url?: string;
   infoHash?: string;
   fileIdx?: number;
-  behaviorHints?: {filename?: string};
+  behaviorHints?: {
+    filename?: string;
+    videoHash?: string;
+    videoSize?: number;
+  };
   sources?: string[];
   subtitles?: Subtitle[];
 };
@@ -315,18 +319,47 @@ export type Subtitle = {
   lang: string;
   provider?: string;
 };
-export async function subtitles(list: Addon[], type: string, id: string) {
+/** What subtitle add-ons need to find subtitles timed for this exact file. */
+export type VideoFile = {hash?: string; size?: number; filename?: string};
+export async function subtitles(
+  list: Addon[],
+  type: string,
+  id: string,
+  describe?: () => Promise<VideoFile>,
+) {
+  const sources = providers(list, 'subtitles', type, id);
+  const file: VideoFile =
+    (sources.length && (await describe?.().catch(() => undefined))) || {};
+  const extra = (
+    [
+      ['videoHash', file.hash],
+      ['videoSize', file.size],
+      ['filename', file.filename],
+    ] as const
+  )
+    .filter(([, value]) => value)
+    .map(([name, value]) => name + '=' + encodeURIComponent(String(value)))
+    .join('&');
   const results = await Promise.allSettled(
-    providers(list, 'subtitles', type, id).map(async (a) => {
+    sources.map(async (a) => {
       const base = a.transportUrl.replace(/\/manifest\.json\/?$/, '');
-      const data = await json<{subtitles: Subtitle[]}>(
-        base +
-          '/subtitles/' +
-          encodeURIComponent(type) +
-          '/' +
-          encodeURIComponent(id) +
-          '.json',
-      );
+      const ask = (details: string) =>
+        json<{subtitles: Subtitle[]}>(
+          base +
+            '/subtitles/' +
+            encodeURIComponent(type) +
+            '/' +
+            encodeURIComponent(id) +
+            details +
+            '.json',
+        );
+      const data = await (extra
+        ? ask('/' + extra).catch((error) => {
+            // Some simple add-ons only know the address without file details.
+            if (!/^Request failed/.test(error?.message)) throw error;
+            return ask('');
+          })
+        : ask(''));
       return (data.subtitles || [])
         .filter((s) => /^https?:\/\//i.test(s.url))
         .map((s) => ({...s, provider: a.manifest.name}));

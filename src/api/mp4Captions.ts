@@ -10,9 +10,15 @@ export type MovieTextTrack = {id: number; language: string; samples: Sample[]};
 
 // Stop at headers if the server ignores Range. A subtitle lookup must never
 // download a whole movie into the TV's JavaScript heap.
-function bytes(url: string, start: number, size: number, signal: AbortSignal) {
-  return new Promise<ArrayBuffer>((resolve, reject) => {
+export function byteRange(
+  url: string,
+  start: number,
+  size: number,
+  signal: AbortSignal,
+) {
+  return new Promise<{data: ArrayBuffer; total: number}>((resolve, reject) => {
     const request = new XMLHttpRequest();
+    let total = NaN;
     const abort = () => request.abort();
     const fail = () => reject(new Error('Subtitle byte range unavailable.'));
     if (signal.aborted) {
@@ -28,7 +34,7 @@ function bytes(url: string, start: number, size: number, signal: AbortSignal) {
     );
     request.onreadystatechange = () => {
       if (request.readyState !== 2) return;
-      const range = /^bytes (\d+)-(\d+)\/(?:\d+|\*)$/i.exec(
+      const range = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(
         request.getResponseHeader('content-range') || '',
       );
       if (
@@ -39,7 +45,7 @@ function bytes(url: string, start: number, size: number, signal: AbortSignal) {
       ) {
         fail();
         abort();
-      }
+      } else total = Number(range[3]);
     };
     request.onload = () => {
       const data = request.response as ArrayBuffer;
@@ -48,7 +54,7 @@ function bytes(url: string, start: number, size: number, signal: AbortSignal) {
         data?.byteLength > 0 &&
         data.byteLength <= size
       )
-        resolve(data);
+        resolve({data, total});
       else fail();
     };
     request.onabort = request.onerror = request.ontimeout = fail;
@@ -57,6 +63,9 @@ function bytes(url: string, start: number, size: number, signal: AbortSignal) {
     request.send();
   });
 }
+
+const bytes = (...range: Parameters<typeof byteRange>) =>
+  byteRange(...range).then((answer) => answer.data);
 
 export async function movieTextTracks(
   url: string,
