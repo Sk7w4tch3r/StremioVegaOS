@@ -24,6 +24,7 @@ import {TorrentEngine} from '@amazon-devices/torrentengine';
 import Storage from '@amazon-devices/react-native-async-storage__async-storage';
 import {languageCode, languageName} from '../api/languages';
 import {skipControls, type SkipCommands} from '../api/skipControls';
+import {streamLanguages} from '../api/streamLanguages';
 import {watchedEpisodes} from '../api/watched';
 import {
   movieTextTracks,
@@ -1302,6 +1303,7 @@ export function Player({
                         (waitingForResume && mp4Source(item) ? 'MP4 · ' : '') +
                         (item.name || 'Stream ' + (index + 1))
                       }
+                      languages={streamLanguages(item)}
                       detail={item.description || item.title}
                       onPress={() => {
                         setPanel(undefined);

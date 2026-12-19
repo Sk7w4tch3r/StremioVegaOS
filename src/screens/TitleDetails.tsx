@@ -19,6 +19,7 @@ import {
 } from '../api/stremio';
 import {getRating, rateTitle, type Rating} from '../api/stremio';
 import {ShareCode} from '../components/ShareCode';
+import {streamLanguages} from '../api/streamLanguages';
 import {watchedEpisodes} from '../api/watched';
 import {EpisodeCatalog} from '../components/EpisodeCatalog';
 import {TitleLogo} from '../components/TitleLogo';
@@ -509,6 +510,7 @@ export function TitleDetails({
                             ? '   ·   Last used'
                             : '')
                         }
+                        languages={streamLanguages(item)}
                         detail={item.description || item.title}
                         onPress={() => open(item)}
                       />

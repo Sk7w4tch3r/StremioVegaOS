@@ -1,5 +1,6 @@
 import React, {useState} from 'react';
 import {Image, Pressable, Text, View} from 'react-native';
+import {LanguageFlags} from './LanguageFlags';
 import {dp} from './tv';
 // Stremio Android TV 1.10.4 drawable resources, with the button proportions
 // from stremio-web/src/routes/Player/ControlBar/styles.less.
@@ -78,11 +79,13 @@ export function MenuItem({
   onPress,
   first,
   detail,
+  languages,
 }: {
   label: string;
   onPress: () => void;
   first?: boolean;
   detail?: string;
+  languages?: string[];
 }) {
   const [focus, set] = useState(false);
   return (
@@ -102,6 +105,7 @@ export function MenuItem({
       <Text style={{color: 'white', fontSize: dp(12), fontWeight: '600'}}>
         {label}
       </Text>
+      {!!languages && <LanguageFlags languages={languages} />}
       {!!detail && (
         <Text
           numberOfLines={4}
