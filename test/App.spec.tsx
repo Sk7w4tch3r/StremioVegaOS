@@ -56,7 +56,12 @@ it('opens a saved episode from Home and passes its title into the player', async
   await screen.findByText('Continue Watching');
   fireEvent.press(await screen.findByLabelText(meta.name));
   await waitFor(() =>
-    expect(api.streams).toHaveBeenCalledWith([], meta.type, meta.videos[0].id),
+    expect(api.streams).toHaveBeenCalledWith(
+      [],
+      meta.type,
+      meta.videos[0].id,
+      expect.any(Function),
+    ),
   );
   expect(await screen.findByText('S1 E4 · Fourth episode')).toBeTruthy();
   fireEvent.press(await screen.findByText('Public stream'));

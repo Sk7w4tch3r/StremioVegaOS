@@ -33,6 +33,9 @@ type Props = {
   browseGenre: (genre: string) => void;
   episode: string;
   streams: Stream[];
+  // The same sources in add-on order, for choosing what Watch plays.
+  ranked: Stream[];
+  loading: boolean;
   progress?: ResumeTitle;
   episodeHistory?: ReadonlyMap<string, ResumeTitle>;
   busy: boolean;
@@ -52,6 +55,8 @@ export function TitleDetails({
   browseGenre,
   episode,
   streams,
+  ranked,
+  loading,
   progress,
   episodeHistory,
   busy,
@@ -198,9 +203,17 @@ export function TitleDetails({
   ]
     .filter(Boolean)
     .join('      ');
-  const main = left
-    ? preferredResumeSource(filtered, progress?.lastStream)
-    : filtered[0];
+  const best = provider
+    ? ranked.filter((s) => (s.provider || s.name) === provider)
+    : ranked;
+  // Until every add-on has answered, offer only the exact source last used.
+  const main = loading
+    ? left
+      ? best.find((s) => matchesSavedStream(s, progress?.lastStream))
+      : undefined
+    : left
+    ? preferredResumeSource(best, progress?.lastStream)
+    : best[0];
   return (
     <View style={{flex: 1, backgroundColor: '#100e1b'}}>
       {!!art && (
@@ -523,7 +536,12 @@ export function TitleDetails({
           )}
           {notice || busy || (episode && !streams.length) ? (
             <Text style={s.line}>
-              {notice || (busy ? 'Loading…' : 'No streams available.')}
+              {notice ||
+                (!busy
+                  ? 'No streams available.'
+                  : streams.length
+                  ? 'Checking more add-ons…'
+                  : 'Loading…')}
             </Text>
           ) : null}
         </View>
