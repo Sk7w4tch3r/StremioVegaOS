@@ -13,7 +13,9 @@ export function EpisodeCatalog({
   progress,
   episodeHistory,
   choose,
+  loading,
 }: {
+  loading?: boolean;
   videos: Episode[];
   currentId?: string;
   watched?: Set<string>;
@@ -72,9 +74,14 @@ export function EpisodeCatalog({
     setPicking(false);
   }
   const idx = seasons.indexOf(season);
-  const seasonName = (n: number) => (n === 0 ? 'Specials' : 'Season ' + n);
+  const seasonName = (n: number) =>
+    videos.every((v) => v.season == null)
+      ? 'All videos'
+      : n === 0
+      ? 'Specials'
+      : 'Season ' + n;
   if (!videos.length)
-    return (
+    return loading ? null : (
       <Text style={{color: '#ccc', padding: dp(8)}}>
         No episodes available.
       </Text>

@@ -6,6 +6,7 @@ import {
   LibraryRecord,
   updateLibraryItem,
   details,
+  isLive,
 } from './stremio';
 export type ResumeTitle = Meta & {
   videoId: string;
@@ -107,11 +108,7 @@ export function continueWatching(
   const merged = new Map<string, ResumeTitle>();
   for (const r of cloud) {
     const state = r.state;
-    const eligible =
-      r.type !== 'other' &&
-      r.type !== 'tv' &&
-      !r.behaviorHints?.live &&
-      (!r.removed || r.temp);
+    const eligible = r.type !== 'other' && !isLive(r) && (!r.removed || r.temp);
     merged.set(r.type + ':' + r._id, {
       id: r._id,
       type: r.type,

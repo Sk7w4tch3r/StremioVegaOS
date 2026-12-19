@@ -38,9 +38,11 @@ import {
   mp4Source,
   subtitles,
   Subtitle,
+  VideoFile,
   Addon,
   Meta,
 } from '../api/stremio';
+import {videoFile} from '../api/videoFile';
 import {PlayerControl, MenuItem} from '../components/PlayerControl';
 import {CastMenu} from '../components/CastMenu';
 import {EpisodeCatalog} from '../components/EpisodeCatalog';
@@ -222,6 +224,9 @@ export function Player({
   }
   const subtitleRequest = useRef<AbortController | null>(null);
   useEffect(() => () => subtitleRequest.current?.abort(), []);
+  const describedFile = useRef<{src: string; file: VideoFile} | undefined>(
+    undefined,
+  );
   useEffect(() => {
     if (panel !== 'Subtitles') return;
     let live = true;
@@ -229,7 +234,18 @@ export function Player({
     setExtra(embedded);
     if (!addons || !mediaType || !episodeId) return;
     setSubStatus('Looking for subtitles…');
-    subtitles(addons, mediaType, episodeId)
+    const controller = new AbortController();
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    async function describe() {
+      const known = describedFile.current;
+      if (known?.src === src) return known.file;
+      limit = setTimeout(() => controller.abort(), 4000);
+      const file = await videoFile(stream, src, controller.signal);
+      clearTimeout(limit);
+      if (file.hash) describedFile.current = {src, file};
+      return file;
+    }
+    subtitles(addons, mediaType, episodeId, describe)
       .then((found) => {
         if (!live) return;
         const unique = new Map(
@@ -249,8 +265,10 @@ export function Player({
       });
     return () => {
       live = false;
+      if (limit) clearTimeout(limit);
+      controller.abort();
     };
-  }, [panel, addons, mediaType, episodeId, stream, subtitleLanguage]);
+  }, [panel, addons, mediaType, episodeId, stream, src, subtitleLanguage]);
   useEffect(() => {
     if (!external && !embeddedTrack && !movieTrack) return;
     const embeddedCaptionAt = embeddedCaptionReader();

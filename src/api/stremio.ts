@@ -16,6 +16,12 @@ export type Meta = {
   imdbRating?: string;
   genres?: string[];
   description?: string;
+  posterShape?: string;
+  behaviorHints?: {
+    isLive?: boolean;
+    live?: boolean;
+    defaultVideoId?: string;
+  };
   videos?: {
     id: string;
     title: string;
@@ -35,7 +41,12 @@ export type Stream = {
   url?: string;
   infoHash?: string;
   fileIdx?: number;
-  behaviorHints?: {filename?: string};
+  behaviorHints?: {
+    filename?: string;
+    bingeGroup?: string;
+    videoHash?: string;
+    videoSize?: number;
+  };
   sources?: string[];
   subtitles?: Subtitle[];
 };
@@ -72,8 +83,31 @@ export function nextEpisodeStream(previous: Stream, streams: Stream[]) {
   const compatible = streams.filter(
     (s) => s.providerUrl === previous.providerUrl && (s.url || s.infoHash),
   );
-  return compatible.find((s) => s.name === previous.name) || compatible[0];
+  // Add-ons give sources of the same release and quality the same group.
+  const group = previous.behaviorHints?.bingeGroup;
+  return (
+    (group && compatible.find((s) => s.behaviorHints?.bingeGroup === group)) ||
+    compatible.find((s) => s.name === previous.name) ||
+    compatible[0]
+  );
 }
+
+/** Live channels have no saved position and no episode list. */
+export const isLive = (m: Pick<Meta, 'type' | 'behaviorHints'>) =>
+  m.type === 'tv' || !!m.behaviorHints?.isLive || !!m.behaviorHints?.live;
+/** The video to open at once, or undefined if there is a list to choose from. */
+export function directVideo(m: Meta) {
+  if (m.behaviorHints?.defaultVideoId) return m.behaviorHints.defaultVideoId;
+  return isLive(m) || !m.videos?.length ? m.id : undefined;
+}
+const typeNames: Record<string, string> = {
+  movie: 'movies',
+  tv: 'TV channels',
+  channel: 'channels',
+};
+export const typeName = (type: string) => typeNames[type] || type;
+export const typeTitle = (type: string) =>
+  typeName(type).charAt(0).toUpperCase() + typeName(type).slice(1);
 
 export function trailerTarget(meta: Meta) {
   function youtube(id?: string) {
@@ -163,7 +197,6 @@ export type LibraryRecord = Omit<Meta, 'id'> & {
   _mtime: string;
   removed?: boolean;
   temp?: boolean;
-  behaviorHints?: {live?: boolean; defaultVideoId?: string};
   state?: {
     timeOffset?: number;
     duration?: number;
@@ -315,18 +348,47 @@ export type Subtitle = {
   lang: string;
   provider?: string;
 };
-export async function subtitles(list: Addon[], type: string, id: string) {
+/** What subtitle add-ons need to find subtitles timed for this exact file. */
+export type VideoFile = {hash?: string; size?: number; filename?: string};
+export async function subtitles(
+  list: Addon[],
+  type: string,
+  id: string,
+  describe?: () => Promise<VideoFile>,
+) {
+  const sources = providers(list, 'subtitles', type, id);
+  const file: VideoFile =
+    (sources.length && (await describe?.().catch(() => undefined))) || {};
+  const extra = (
+    [
+      ['videoHash', file.hash],
+      ['videoSize', file.size],
+      ['filename', file.filename],
+    ] as const
+  )
+    .filter(([, value]) => value)
+    .map(([name, value]) => name + '=' + encodeURIComponent(String(value)))
+    .join('&');
   const results = await Promise.allSettled(
-    providers(list, 'subtitles', type, id).map(async (a) => {
+    sources.map(async (a) => {
       const base = a.transportUrl.replace(/\/manifest\.json\/?$/, '');
-      const data = await json<{subtitles: Subtitle[]}>(
-        base +
-          '/subtitles/' +
-          encodeURIComponent(type) +
-          '/' +
-          encodeURIComponent(id) +
-          '.json',
-      );
+      const ask = (details: string) =>
+        json<{subtitles: Subtitle[]}>(
+          base +
+            '/subtitles/' +
+            encodeURIComponent(type) +
+            '/' +
+            encodeURIComponent(id) +
+            details +
+            '.json',
+        );
+      const data = await (extra
+        ? ask('/' + extra).catch((error) => {
+            // Some simple add-ons only know the address without file details.
+            if (!/^Request failed/.test(error?.message)) throw error;
+            return ask('');
+          })
+        : ask(''));
       return (data.subtitles || [])
         .filter((s) => /^https?:\/\//i.test(s.url))
         .map((s) => ({...s, provider: a.manifest.name}));
@@ -439,34 +501,51 @@ type Catalog = {
   }[];
   extraRequired?: string[];
 };
-export function catalogs(list: Addon[]) {
+export const withGenre = (base: string, genre: string) =>
+  base.replace(/\.json$/, '/genre=' + encodeURIComponent(genre) + '.json');
+/**
+ * Every catalog that can be browsed. `discover` adds the ones that need a genre
+ * to be chosen first, opened on their first genre as Stremio does.
+ */
+export function catalogs(list: Addon[], discover = false) {
   return list.flatMap((a) =>
     ((a.manifest as Addon['manifest'] & {catalogs?: Catalog[]}).catalogs || [])
-      .filter(
-        (c) =>
-          (c.type === 'movie' || c.type === 'series') &&
-          !c.extra?.some((e) => e.isRequired) &&
-          !c.extraRequired?.length,
-      )
       .map((c) => ({
-        type: c.type,
-        catalogId: [a.manifest.id || a.manifest.name, c.type, c.id].join('/'),
-        paged: !!c.extra?.some((e) => e.name === 'skip'),
-        genres: c.extra?.find((e) => e.name === 'genre')?.options || [],
-        url:
+        c,
+        genre: c.extra?.find((e) => e.name === 'genre'),
+        needs: [
+          ...(c.extra || []).filter((e) => e.isRequired).map((e) => e.name),
+          ...(c.extraRequired || []),
+        ],
+      }))
+      .filter(
+        ({genre, needs}) =>
+          !needs.length ||
+          (discover &&
+            !!genre?.options?.length &&
+            needs.every((name) => name === 'genre')),
+      )
+      .map(({c, genre, needs}) => {
+        const base =
           a.transportUrl.replace(/\/manifest\.json\/?$/, '') +
           '/catalog/' +
           encodeURIComponent(c.type) +
           '/' +
           encodeURIComponent(c.id) +
-          '.json',
-        name:
-          a.manifest.name +
-          ' – ' +
-          (c.name || c.id) +
-          ' ' +
-          (c.type === 'movie' ? 'movies' : 'series'),
-      })),
+          '.json';
+        const firstGenre = needs.length ? genre?.options?.[0] : undefined;
+        return {
+          type: c.type,
+          catalogId: [a.manifest.id || a.manifest.name, c.type, c.id].join('/'),
+          paged: !!c.extra?.some((e) => e.name === 'skip'),
+          genres: genre?.options || [],
+          firstGenre,
+          base,
+          url: firstGenre ? withGenre(base, firstGenre) : base,
+          name:
+            a.manifest.name + ' – ' + (c.name || c.id) + ' ' + typeName(c.type),
+        };
+      }),
   );
 }
 export const loadCatalog = (c: {url: string}) =>
@@ -484,11 +563,10 @@ export async function notificationVideos(
         ? !r.removed && !r.temp
         : r.type !== 'movie' &&
           r.type !== 'other' &&
-          r.type !== 'tv' &&
+          !isLive(r) &&
           !r.removed &&
           !r.temp &&
           !r.state?.noNotif &&
-          !r.behaviorHints?.live &&
           !r.behaviorHints?.defaultVideoId,
     )
     .sort((a, b) => Date.parse(b._mtime) - Date.parse(a._mtime));
