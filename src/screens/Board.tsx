@@ -50,6 +50,8 @@ export function Board({
       cards: api.Meta[];
       type?: string;
       genres?: string[];
+      firstGenre?: string;
+      base?: string;
       catalogId?: string;
       paged?: boolean;
     }[]
@@ -63,6 +65,15 @@ export function Board({
   const [genreCards, setGenreCards] = useState<api.Meta[]>([]);
   const [genreMessage, setGenreMessage] = useState('');
   const [choosingGenre, showGenres] = useState(false);
+  const types = [
+    '',
+    ...['movie', 'series'].filter((t) => rows.some((row) => row.type === t)),
+    ...new Set(
+      rows
+        .map((row) => row.type || '')
+        .filter((t) => t && t !== 'movie' && t !== 'series'),
+    ),
+  ];
   const available = type ? rows.filter((row) => row.type === type) : rows;
   const chosen = available[filter % (available.length || 1)];
   useEffect(() => {
@@ -72,10 +83,7 @@ export function Board({
     setGenreMessage('Loading…');
     api
       .loadCatalog({
-        url: chosen.key.replace(
-          /\.json$/,
-          '/genre=' + encodeURIComponent(genre) + '.json',
-        ),
+        url: api.withGenre(chosen.base || chosen.key, genre),
       })
       .then((cards) => {
         if (live) {
@@ -146,8 +154,7 @@ export function Board({
       const groups = Array.from(new Set(sorted.map((m) => m.type))).map(
         (type) => ({
           key: type,
-          name:
-            type === 'series' ? 'Series' : type === 'movie' ? 'Movies' : type,
+          name: api.typeTitle(type),
           cards: sorted.filter((m) => m.type === type),
         }),
       );
@@ -156,7 +163,7 @@ export function Board({
       setMessage(sorted.length ? '' : 'No titles in this view.');
       return;
     }
-    const entries = api.catalogs(list);
+    const entries = api.catalogs(list, discover);
     (async () => {
       let loaded = 0;
       for (let i = 0; i < entries.length && live; i += 3) {
@@ -173,6 +180,8 @@ export function Board({
                     cards,
                     type: c.type,
                     genres: c.genres,
+                    firstGenre: c.firstGenre,
+                    base: c.base,
                   }
                 : null;
             } catch {
@@ -191,8 +200,10 @@ export function Board({
     return () => {
       live = false;
     };
-  }, [list, saved, records, sort]);
-  const spotlight = rows.find((r) => r.catalogId === spotlightId) || rows[0];
+  }, [list, saved, records, sort, discover]);
+  const spotlight =
+    rows.find((r) => r.catalogId === spotlightId) ||
+    rows.find((r) => r.type === 'movie' || r.type === 'series');
   const homeRows =
     !discover && repeatSpotlight === false && spotlightId !== 'off'
       ? rows.filter((row) => row !== spotlight)
@@ -306,7 +317,7 @@ export function Board({
   if (choosingGenre && chosen)
     return (
       <FlatList
-        data={['', ...(chosen.genres || [])]}
+        data={[...(chosen.firstGenre ? [] : ['']), ...(chosen.genres || [])]}
         keyExtractor={(g) => g || 'all'}
         renderItem={({item}) => (
           <MenuItem
@@ -350,8 +361,8 @@ export function Board({
         name={grid.name}
         cards={grid.cards}
         back={() => setAll(undefined)}
-        genre={genre}
-        base={'paged' in grid && grid.paged ? grid.key : undefined}
+        genre={genre || ('firstGenre' in grid ? grid.firstGenre : undefined)}
+        base={'paged' in grid && grid.paged ? grid.base : undefined}
         open={
           grid.key === 'continue-watching' && resume
             ? (m) => resume(m as ResumeTitle)
@@ -395,11 +406,9 @@ export function Board({
             }}>
             {!saved && (
               <MenuItem
-                label={type || 'All types'}
+                label={type ? api.typeTitle(type) : 'All types'}
                 onPress={() => {
-                  setType(
-                    type === '' ? 'movie' : type === 'movie' ? 'series' : '',
-                  );
+                  setType(types[(types.indexOf(type) + 1) % types.length]);
                   setFilter(0);
                   setGenre('');
                 }}
@@ -427,7 +436,7 @@ export function Board({
             )}
             {!!chosen?.genres?.length && (
               <MenuItem
-                label={genre || 'All genres'}
+                label={genre || chosen.firstGenre || 'All genres'}
                 onPress={() => showGenres(true)}
               />
             )}

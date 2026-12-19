@@ -56,6 +56,7 @@ export function App() {
     [cards, setCards] = useState<api.Meta[]>([]);
   const [selected, select] = useState<api.Meta>(),
     [detail, setDetail] = useState<api.Meta>();
+  const [loadingDetail, setLoadingDetail] = useState(false);
   const [episode, setEpisode] = useState(''),
     [streams, setStreams] = useState<api.Stream[]>([]),
     [playing, play] = useState<api.Stream>();
@@ -257,6 +258,12 @@ export function App() {
       request.sequence++;
     };
   }, [scope, key, selected, episode]);
+  const meta = detail?.id === selected?.id ? detail : selected;
+  const liveTitle = !!meta && api.isLive(meta);
+  // Channels and other add-on types can have a list to choose from, like series.
+  const listed =
+    selected?.type === 'series' ||
+    (!!meta?.videos?.length && !api.directVideo(meta));
   const back = useCallback(() => {
     streamRequest.current.sequence++;
     setCheckingProgress(false);
@@ -266,12 +273,12 @@ export function App() {
     else if (playing) play(undefined);
     else if (episode) {
       setEpisode('');
-      if (selected?.type !== 'series') select(undefined);
+      if (!listed) select(undefined);
     } else if (selected) select(undefined);
     else if (page !== 'Home') setPage('Home');
     else return false;
     return true;
-  }, [trailer, activeAddon, playing, episode, selected, page]);
+  }, [trailer, activeAddon, playing, episode, selected, listed, page]);
   useEffect(() => {
     const h = BackHandler.addEventListener('hardwareBackPress', back);
     return () => h.remove();
@@ -296,7 +303,8 @@ export function App() {
               if (match) startStream(match, 0);
             }
           }
-        } else if (selected.type !== 'series' && live) setEpisode(selected.id);
+        } else if (['movie', 'tv'].includes(selected.type) && live)
+          setEpisode(selected.id);
       } else if (page === 'Library' && key) {
         const rows = await api.libraryRecords(key);
         if (live) {
@@ -327,18 +335,30 @@ export function App() {
   useEffect(() => {
     let live = true;
     setDetail(selected);
+    // Only the details tell whether other types are one video or a list.
+    const openAtOnce = (id?: string) => {
+      if (id && !['movie', 'series', 'tv'].includes(selected!.type))
+        setEpisode((current) => current || id);
+    };
+    setLoadingDetail(!!selected);
     if (selected)
       api
         .details(selected, list)
         .then((m) => {
-          if (live) setDetail(m);
+          if (!live) return;
+          setDetail(m);
+          openAtOnce(api.directVideo(m));
         })
-        .catch(() => {});
+        .catch(() => {
+          if (live) openAtOnce(selected.id);
+        })
+        .finally(() => {
+          if (live) setLoadingDetail(false);
+        });
     return () => {
       live = false;
     };
   }, [selected, list]);
-  const meta = detail?.id === selected?.id ? detail : selected;
   const currentVideo = meta?.videos?.find((v) => v.id === episode);
   const perEpisode = React.useMemo(() => {
     const map = new Map<string, ResumeTitle>();
@@ -363,6 +383,10 @@ export function App() {
     const request = ++streamRequest.current.sequence;
     setUncheckedStream(undefined);
     setCheckingProgress(false);
+    if (liveTitle) {
+      startStream(stream, 0, autoRecover);
+      return;
+    }
     const cached = perEpisode.get(episode);
     if (cached || !selected || !episode || !scope) {
       startStream(stream, cached?.offset ?? 0, autoRecover);
@@ -537,7 +561,7 @@ export function App() {
           streams={streams}
           onStream={startStream}
           autoResumeSource={autoResumeSource}
-          episodes={meta?.videos}
+          episodes={liveTitle ? undefined : meta?.videos}
           episodeId={episode}
           countdown={countdown}
           addons={list}
@@ -545,7 +569,12 @@ export function App() {
           audioLanguage={audioLanguage}
           subtitleLanguage={subtitleLanguage}
           onPlaybackState={
-            scope && key && traktScope === scope && selected && episode
+            scope &&
+            key &&
+            traktScope === scope &&
+            selected &&
+            episode &&
+            !liveTitle
               ? (active, t, d) =>
                   api.reportTrakt(key, selected, episode, active, t, d)
               : undefined
@@ -569,7 +598,7 @@ export function App() {
             .join(' – ')}
           initialTime={streamOffset ?? perEpisode.get(episode)?.offset ?? 0}
           onPosition={(offset, duration, finished) => {
-            if (!scope || !selected || !episode) return;
+            if (!scope || !selected || !episode || liveTitle) return;
             const {id, type, name, poster} = selected;
             const position: ResumeTitle = {
               id,
@@ -787,7 +816,7 @@ export function App() {
                 changeLibrary={
                   key ? (change) => changeItem(selected, change) : undefined
                 }
-                busy={busy || checkingProgress}
+                busy={busy || checkingProgress || (!episode && loadingDetail)}
                 notice={checkingProgress ? 'Checking saved position…' : notice}
                 back={back}
                 playFromStart={

@@ -13,6 +13,7 @@ import {
 import {
   Meta,
   Stream,
+  isLive,
   preferredResumeSource,
   matchesSavedStream,
   LibraryRecord,
@@ -140,7 +141,9 @@ export function TitleDetails({
     ? streams.filter((s) => (s.provider || s.name) === provider)
     : streams;
   const heading = video
-    ? 'S' + video.season + ' E' + video.episode + ' · ' + video.title
+    ? (video.season != null && video.episode != null
+        ? 'S' + video.season + ' E' + video.episode + ' · '
+        : '') + video.title
     : episode
     ? 'Streams'
     : 'Episodes';
@@ -151,7 +154,11 @@ export function TitleDetails({
       ? Math.ceil((progress.duration - progress.offset) / 60)
       : 0;
   const [focused, setFocused] = useState(false);
-  const episodes = React.useMemo(() => meta.videos || [], [meta.videos]);
+  const live = isLive(meta);
+  const episodes = React.useMemo(
+    () => (live ? [] : meta.videos || []),
+    [live, meta.videos],
+  );
   const seen = React.useMemo(() => {
     try {
       return watchedEpisodes(episodes, record?.state?.watched).watched;
@@ -506,6 +513,7 @@ export function TitleDetails({
             </>
           ) : (
             <EpisodeCatalog
+              loading={busy}
               videos={episodes}
               watched={seen}
               progress={progress}

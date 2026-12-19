@@ -43,7 +43,11 @@ export function Poster({
         {item.poster ? (
           <Image
             style={StyleSheet.absoluteFill}
-            resizeMode="cover"
+            resizeMode={
+              /^(square|landscape)$/.test(item.posterShape || '')
+                ? 'contain'
+                : 'cover'
+            }
             source={{uri: item.poster}}
           />
         ) : (
