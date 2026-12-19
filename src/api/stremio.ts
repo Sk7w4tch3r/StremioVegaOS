@@ -56,6 +56,10 @@ export function mp4Source(stream: Stream): boolean {
     value?.split(/\r?\n/).some((line) => extension.test(line.trim())),
   );
 }
+/** Not Matroska, so the player itself can seek in it. */
+export const seekableSource = (stream: Stream) =>
+  mp4Source(stream) ||
+  /\.(?:m3u8|mpd|mp4|m4v)$/i.test((stream.url || '').split(/[?#]/)[0]);
 export function resumeSources(streams: Stream[], current: Stream) {
   const others = streams.filter(
     (s) =>

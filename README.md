@@ -28,7 +28,7 @@ An unofficial, **work-in-progress** Stremio client for Fire TV devices running A
 
 ## Get started
 
-The build below targets an **ARMv7 Vega Fire TV**. It was tested on macOS with Vega SDK 2.0.15159. Install Git, Node.js 20.19.4 or newer, npm, Go 1.25 or newer, and the Amazon Vega SDK. Run the shell block with Bash or Zsh, including if Fish is your default shell. If you installed the SDK elsewhere, adjust the environment-file path. [Amazon Vega developer documentation](https://developer.amazon.com/docs/vega/)
+The build below targets an **ARMv7 Vega Fire TV**. It was tested on macOS with Vega SDK 2.0.15159. Install Git, Node.js 20.19.4 or newer, npm, Go 1.27 or newer, and the Amazon Vega SDK. Run the shell block with Bash or Zsh, including if Fish is your default shell. If you installed the SDK elsewhere, adjust the environment-file path. [Amazon Vega developer documentation](https://developer.amazon.com/docs/vega/)
 
 ```sh
 git clone https://github.com/Sk7w4tch3r/StremioVegaOS.git

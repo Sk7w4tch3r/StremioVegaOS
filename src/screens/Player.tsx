@@ -1,4 +1,10 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   BackHandler,
   FlatList,
@@ -38,6 +44,7 @@ import {
   magnet,
   resumeSources,
   mp4Source,
+  seekableSource,
   subtitles,
   Subtitle,
   Addon,
@@ -189,6 +196,63 @@ export function Player({
       });
     return () => controller.abort();
   }, [src, panel, movieTracks]);
+  // Vega's player cannot seek in Matroska files. The engine can offer the same
+  // film from another point on instead, and the player then opens that part.
+  const [part, setPart] = useState<{url: string; start: number}>();
+  const address = part?.url ?? src;
+  const opened = useRef('');
+  // Added to the player's clock to get the time in the film.
+  const offset = useRef(0);
+  const offsetKnown = useRef(true);
+  // Where the part begins, which its own length leaves out.
+  const partStart = useRef(0);
+  const reopening = useRef<'finding' | 'loading' | undefined>(undefined);
+  const turn = useRef(0);
+  const engineUsed = useRef(false);
+  const partWorked = useRef(false);
+  // Sources for which the player's own seeking is the one to use.
+  const seekable = useRef(
+    typeof TorrentEngine.openAt !== 'function' || seekableSource(stream),
+  );
+  // What the viewer had chosen, to choose it again after reopening.
+  const kept = useRef({paused: false, audio: -1, text: -1});
+  useLayoutEffect(() => {
+    opened.current = address;
+    partStart.current = offset.current = part?.start ?? 0;
+    offsetKnown.current = !part;
+    if (part && reopening.current === 'finding') reopening.current = 'loading';
+  }, [address, part]);
+  useEffect(
+    () => () => {
+      turn.current++;
+    },
+    [],
+  );
+  const filmTime = (v: Video) => v.currentTime + offset.current;
+  function filmLength(v: Video) {
+    if (Number.isFinite(v.duration) && v.duration > 0)
+      return v.duration + partStart.current;
+    // Known from before while the film is being opened again.
+    return partStart.current > 0 ? latest.current.duration : v.duration;
+  }
+  /** Asks for the film from `target` on; `from` tells where the viewer is. */
+  async function findPart(source: string, target: number, from: number) {
+    if (seekable.current) return undefined;
+    engineUsed.current = true;
+    try {
+      const found = JSON.parse(
+        await TorrentEngine.openAt(source, target, from),
+      );
+      if (typeof found.url !== 'string' || !Number.isFinite(found.start))
+        return undefined;
+      partWorked.current = true;
+      return found as {url: string; start: number};
+    } catch (e) {
+      if (/not a Matroska|from the middle/.test(String(e)))
+        seekable.current = true;
+      return undefined;
+    }
+  }
   const [delay, setDelay] = useState(0);
   const [size, setSize] = useState(18);
   const [heightPercent, setHeightPercent] = useState(12);
@@ -256,13 +320,25 @@ export function Player({
   useEffect(() => {
     if (!external && !embeddedTrack && !movieTrack) return;
     const embeddedCaptionAt = embeddedCaptionReader();
+    let first: unknown;
+    let shift = 0;
     const timer = setInterval(() => {
-      const time = video.current?.currentTime || 0;
+      const raw = video.current?.currentTime || 0;
+      const time = raw + offset.current;
       if (embeddedTrack) {
         const list = embeddedTrack.cues as unknown as Parameters<
           typeof embeddedCaptionAt
         >[0];
-        const text = list ? embeddedCaptionAt(list, time - delay) : undefined;
+        // After a reopening, cues can be timed from there or from the beginning.
+        if (list?.[0] && list[0] !== first) {
+          first = list[0];
+          const start = list[0].startTime;
+          shift =
+            Math.abs(start - time) < Math.abs(start - raw) ? offset.current : 0;
+        }
+        const text = list
+          ? embeddedCaptionAt(list, raw + shift - delay)
+          : undefined;
         setEmbeddedText(text);
       } else setClock(time);
     }, 150);
@@ -383,8 +459,11 @@ export function Player({
     const v = video.current;
     const t = ending
       ? latest.current.duration
-      : landing.current?.target ?? v?.currentTime ?? latest.current.time;
-    const d = v?.duration || latest.current.duration;
+      : landing.current?.target ??
+        (v ? v.currentTime + offset.current : latest.current.time);
+    const d = v?.duration
+      ? v.duration + partStart.current
+      : latest.current.duration;
     if (
       resume.current > 0 ||
       !report.current ||
@@ -424,20 +503,45 @@ export function Player({
     },
     [],
   );
+  /** Opens the film at the saved position, or plainly if that cannot be. */
+  async function resumeInPart(source: string, tries: number) {
+    const mine = ++turn.current;
+    reopening.current = 'finding';
+    let found;
+    // A torrent can need a while to find anyone who has the right pieces.
+    for (let i = 0; i < tries && !found && !seekable.current; i++) {
+      found = await findPart(source, resume.current, -1);
+      if (mine !== turn.current) return;
+    }
+    if (found) setPart(found);
+    else reopening.current = undefined;
+    setSrc(source);
+  }
+  const resumePart = useRef(resumeInPart);
+  resumePart.current = resumeInPart;
+  useEffect(() => {
+    if (!waitingForResume) return;
+    const timer = setTimeout(() => setResumeDelayed(true), 15000);
+    return () => clearTimeout(timer);
+  }, [waitingForResume]);
   useEffect(() => {
     const uri = magnet(stream);
+    turn.current++;
+    setPart(undefined);
     try {
       const address = uri
         ? TorrentEngine.openStream(uri, stream.fileIdx ?? -1)
         : stream.url;
       if (!address || !/^https?:\/\//.test(address))
         throw new Error(address || 'No playable URL');
-      setSrc(address);
+      if (resume.current > 0 && !seekable.current)
+        resumePart.current(address, uri ? 3 : 1);
+      else setSrc(address);
     } catch (e) {
       say(String(e));
     }
     return () => {
-      if (uri) TorrentEngine.stopStream();
+      if (uri || engineUsed.current) TorrentEngine.stopStream();
     };
   }, [stream]);
   useEffect(() => {
@@ -451,6 +555,7 @@ export function Player({
     const v = video.current;
     if (!v) return;
     if (v.readyState >= 1) {
+      chooseAgain(v);
       if (audioLanguage && !automaticTracks.current.audio) {
         const tracks = Array.from(
           v.audioTracks as unknown as ArrayLike<AudioTrack>,
@@ -477,11 +582,19 @@ export function Player({
         }
       }
     }
-    const rawDuration = v.duration;
-    const rawTime = v.currentTime;
+    const playerTime = Number.isFinite(v.currentTime) ? v.currentTime : 0;
+    const started = v.readyState >= 2 || playerTime > 0;
+    if (!offsetKnown.current && playerTime > 0) {
+      offsetKnown.current = true;
+      // Parts count from zero, unless a player keeps to the times in the file.
+      if (offset.current > 5 && playerTime > offset.current - 1)
+        offset.current = 0;
+    }
+    if (reopening.current === 'loading' && started) reopened(v);
+    const rawDuration = filmLength(v);
     const d = Number.isFinite(rawDuration) ? rawDuration : 0;
-    const t = Number.isFinite(rawTime) ? rawTime : 0;
-    if (v.readyState >= 2 || t > 0) {
+    const t = playerTime + offset.current;
+    if (started) {
       say((message) =>
         message === 'Opening stream…' ||
         message.startsWith('The stream has not started')
@@ -500,7 +613,7 @@ export function Player({
       const target = resume.current;
       const now = Date.now();
       const attempt = resumeAttempt.current;
-      const ready = d > target && (v.readyState >= 2 || t > 0);
+      const ready = d > target && started && !reopening.current;
       const landed =
         ready &&
         attempt.count > 0 &&
@@ -522,7 +635,7 @@ export function Player({
           attempt.count++;
           attempt.at = now;
           try {
-            v.currentTime = target;
+            v.currentTime = Math.max(0, target - offset.current);
           } catch {
             /* Retry after the stream becomes seekable. */
           }
@@ -535,6 +648,7 @@ export function Player({
           !panel &&
           !landed &&
           !v.seeking &&
+          !reopening.current &&
           attempt.count >= 3 &&
           now - attempt.at >= 5000 &&
           !triedAlternate.current
@@ -594,12 +708,120 @@ export function Player({
     landing.current = undefined;
     setSkippingTo(undefined);
   }
+  function failSkip(target: number) {
+    endSkip();
+    const failure =
+      'This source did not skip to ' +
+      formatTime(target * 1000) +
+      '. Another source may work better.';
+    say(failure);
+    wake();
+    if (failureTimer.current !== undefined) clearTimeout(failureTimer.current);
+    failureTimer.current = setTimeout(
+      () => say((message) => (message === failure ? '' : message)),
+      8000,
+    );
+  }
+  /** Skips by opening the film again at the target. */
+  async function reopenAt(target: number, from: number) {
+    const mine = ++turn.current;
+    reopening.current = 'finding';
+    const found = await findPart(src, target, from);
+    if (mine !== turn.current) return;
+    const v = video.current;
+    if (found) {
+      if (v && v.readyState >= 1)
+        kept.current = {
+          paused: v.paused,
+          audio: Array.from(
+            (v.audioTracks ?? []) as unknown as ArrayLike<AudioTrack>,
+          ).findIndex((track) => track.enabled),
+          text: Array.from(
+            (v.textTracks ?? []) as unknown as ArrayLike<TextTrack>,
+          ).findIndex((track) => track.mode === 'showing'),
+        };
+      setPart(found);
+      return;
+    }
+    reopening.current = undefined;
+    if (resume.current > 0) {
+      resumeAttempt.current = {count: 0, at: 0, matchedAt: -1};
+      update();
+    } else if (partWorked.current || !v) {
+      // The player would refuse it as well.
+      latest.current.time = v ? filmTime(v) : from;
+      failSkip(target);
+    } else seekInPlayer(v, target);
+  }
+  function chooseAgain(v: Video) {
+    const {audio, text} = kept.current;
+    if (audio >= 0) {
+      const track = (v.audioTracks as unknown as ArrayLike<AudioTrack>)?.[
+        audio
+      ];
+      if (track) {
+        if (!track.enabled) track.enabled = true;
+        kept.current.audio = -1;
+      }
+    }
+    if (text >= 0) {
+      const tracks = Array.from(
+        (v.textTracks ?? []) as unknown as ArrayLike<TextTrack>,
+      );
+      if (tracks[text]) {
+        tracks.forEach((track, i) => {
+          track.mode = i === text ? 'showing' : 'disabled';
+        });
+        setEmbeddedTrack((shown) => (shown ? tracks[text] : shown));
+        kept.current.text = -1;
+      }
+    }
+  }
+  /** The part that was asked for has started to play. */
+  function reopened(v: Video) {
+    reopening.current = undefined;
+    endSkip();
+    if (resume.current > 0) finishResume();
+    if (rate !== 1) v.playbackRate = rate;
+    if (volume !== 1) {
+      v.muted = volume === 0;
+      v.volume = volume;
+    }
+    if (kept.current.paused) {
+      kept.current.paused = false;
+      v.pause();
+    }
+  }
+  /** A part that cannot be played must not cost the viewer the film. */
+  function partFailed() {
+    if (!part || reopening.current !== 'loading') return false;
+    const target =
+      landing.current?.target ?? (resume.current || latest.current.time);
+    turn.current++;
+    seekable.current = true;
+    reopening.current = undefined;
+    endSkip();
+    resume.current = target;
+    resumeAttempt.current = {count: 0, at: 0, matchedAt: -1};
+    openingAt.current = Date.now();
+    setWaitingForResume(true);
+    setPart(undefined);
+    return true;
+  }
   /** Follows a skip until it lands or fails; true once it is over. */
   function skipLanded(v: Video, t: number) {
     const skipping = landing.current;
     if (!skipping) return true;
     const {target, from} = skipping;
     const now = Date.now();
+    if (reopening.current) {
+      if (now - skipping.started >= 60000) {
+        failSkip(target);
+        return true;
+      }
+      if (now - skipping.started >= 700) setSkippingTo(target);
+      return false;
+    }
     // Loading is not a refusal: only count time in which the stream could play.
     if (v.seeking || v.readyState < 3) skipping.since = now;
     const played = v.paused
@@ -629,24 +851,12 @@ export function Player({
         skipping.attempts++;
         skipping.since = now;
         try {
-          v.currentTime = target;
+          v.currentTime = Math.max(0, target - offset.current);
         } catch {
           /* Counted as another refusal. */
         }
       } else if (refused || now - skipping.started >= 60000) {
-        endSkip();
-        const failure =
-          'This source did not skip to ' +
-          formatTime(target * 1000) +
-          '. Another source may work better.';
-        say(failure);
-        wake();
-        if (failureTimer.current !== undefined)
-          clearTimeout(failureTimer.current);
-        failureTimer.current = setTimeout(
-          () => say((message) => (message === failure ? '' : message)),
-          8000,
-        );
+        failSkip(target);
         return true;
       }
     }
@@ -666,13 +876,28 @@ export function Player({
       // which keeps the bookmark if this source cannot get there.
       resume.current = target;
       resumeAttempt.current = {count: 0, at: 0, matchedAt: -1};
-      update();
+      if (!seekable.current) reopenAt(target, -1);
+      else update();
       return;
     }
-    const now = Date.now();
-    const from = v.currentTime;
-    v.currentTime = target;
+    const from = filmTime(v);
     if (resume.current > 0) finishResume();
+    if (seekable.current) seekInPlayer(v, target);
+    else {
+      followSkip(target, from);
+      reopenAt(target, from);
+    }
+    latest.current.time = target;
+    reportPlayback(!v.paused, false, true);
+    setPos(Math.floor(target));
+  }
+  function seekInPlayer(v: Video, target: number) {
+    const from = filmTime(v);
+    v.currentTime = Math.max(0, target - offset.current);
+    followSkip(target, from);
+  }
+  function followSkip(target: number, from: number) {
+    const now = Date.now();
     landing.current = {
       target,
       from,
@@ -684,9 +909,6 @@ export function Player({
     if (landingTimer.current !== undefined) clearInterval(landingTimer.current);
     landingTimer.current = setInterval(() => updatePlayback.current(), 250);
     setSkippingTo((shown) => (shown === undefined ? undefined : target));
-    latest.current.time = target;
-    reportPlayback(!v.paused, false, true);
-    setPos(Math.floor(target));
   }
   function finishSeekIn(ms: number) {
     if (seekTimer.current !== undefined) clearTimeout(seekTimer.current);
@@ -706,7 +928,8 @@ export function Player({
   function skip(delta: number, key?: string) {
     wake();
     const v = video.current;
-    if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
+    const length = v ? filmLength(v) : 0;
+    if (!v || !Number.isFinite(length) || length <= 0) return;
     const last = repeats.current;
     const now = Date.now();
     const direction = Math.sign(delta);
@@ -720,17 +943,17 @@ export function Player({
     // Match Stremio's useKeyboardSeek hold acceleration and cap.
     const step = Math.max(
       Math.abs(delta),
-      Math.min(Math.abs(delta) * Math.pow(1.05, count), v.duration * 0.1),
+      Math.min(Math.abs(delta) * Math.pow(1.05, count), length * 0.1),
     );
     // Build on where the viewer is headed, not on where the stream still is.
     const start =
       pendingSeek.current ??
       (resume.current > 0
         ? resume.current
-        : landing.current?.target ?? v.currentTime);
+        : landing.current?.target ?? filmTime(v));
     const target = Math.max(
       0,
-      Math.min(v.duration - 0.1, start + direction * step),
+      Math.min(length - 0.1, start + direction * step),
     );
     pendingSeek.current = target;
     setPreview(target);
@@ -740,8 +963,9 @@ export function Player({
   function seekTo(target: number) {
     wake();
     const v = video.current;
-    if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
-    pendingSeek.current = Math.max(0, Math.min(v.duration - 0.1, target));
+    const length = v ? filmLength(v) : 0;
+    if (!v || !Number.isFinite(length) || length <= 0) return;
+    pendingSeek.current = Math.max(0, Math.min(length - 0.1, target));
     finishSeek();
   }
   const lastSkip = useRef({from: '', direction: 0, at: 0});
@@ -876,12 +1100,13 @@ export function Player({
     <View style={{flex: 1, backgroundColor: 'black'}}>
       {src && componentInstance ? (
         <Video
+          key={address}
           ref={video}
           mediaControlFocus={componentInstance}
           overrideMediaControlHandler={mediaControls}
           width={width}
           height={height}
-          src={src}
+          src={address}
           controls={false}
           autoplay
           showCaptions={cc && embeddedText === undefined}
@@ -891,16 +1116,20 @@ export function Player({
           onSeeked={update}
           onTimeUpdate={update}
           onPlaying={() => {
+            if (opened.current !== address) return;
             say('');
             setPaused(false);
           }}
           onPause={() => {
+            // The player that a reopening replaces can still report its end.
+            if (opened.current !== address) return;
             setPaused(true);
             reportPlayback(false);
             wake();
             save();
           }}
           onEnded={() => {
+            if (opened.current !== address) return;
             if (ended.current || resume.current > 0) return;
             ended.current = true;
             reportPlayback(false, true, true);
@@ -908,6 +1137,7 @@ export function Player({
             onFinish.current();
           }}
           onError={() => {
+            if (opened.current !== address || partFailed()) return;
             say('This stream could not be played on the Fire TV.');
             wake();
           }}
@@ -1394,7 +1624,7 @@ export function Player({
                       onPress={() => {
                         chooseSub();
                         setMovieTrack(track);
-                        setClock(video.current?.currentTime || 0);
+                        setClock(video.current ? filmTime(video.current) : 0);
                       }}
                     />
                   ))}
@@ -1477,7 +1707,7 @@ export function Player({
               {panel === 'Cast' && (
                 <CastMenu
                   url={stream.url || src}
-                  position={() => video.current?.currentTime || 0}
+                  position={() => (video.current ? filmTime(video.current) : 0)}
                   transferred={() => video.current?.pause()}
                 />
               )}

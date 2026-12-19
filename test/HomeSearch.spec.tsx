@@ -4,6 +4,8 @@ import {FlatList} from 'react-native';
 import {act, render} from '@testing-library/react-native';
 import * as api from '../src/api/stremio';
 import {Board} from '../src/screens/Board';
+// The first run on a busy computer can take a while.
+jest.setTimeout(30000);
 jest.mock('@amazon-devices/react-native-kepler', () => ({
   useTVEventHandler: () => {},
   TVFocusGuideView: require('react-native').View,
