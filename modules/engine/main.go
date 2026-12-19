@@ -4,8 +4,10 @@ package main
 import "C"
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -40,7 +42,22 @@ func stop() {
 }
 
 //export StopStream
-func StopStream() { gate.Lock(); defer gate.Unlock(); stop() }
+func StopStream() { gate.Lock(); defer gate.Unlock(); stop(); stopRestarts() }
+
+// OpenAt offers a Matroska source from another point on, for players that
+// cannot seek in it. The answer tells the address and where it really starts.
+//
+//export OpenAt
+func OpenAt(address *C.char, seconds, from C.double) *C.char {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	found, err := restartAt(ctx, C.GoString(address), float64(seconds), float64(from))
+	if err != nil {
+		return C.CString("Error: " + err.Error())
+	}
+	data, _ := json.Marshal(found)
+	return C.CString(string(data))
+}
 
 //export OpenStream
 func OpenStream(uri *C.char, idx C.int) *C.char {

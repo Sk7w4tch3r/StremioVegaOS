@@ -54,6 +54,7 @@ it('scrubs directly on the timeline, commits once after repeated taps, and stays
     expect(mockVideo.currentTime).toBe(35);
     act(() => {
       mockRemote({eventType: 'left', eventKeyAction: 0});
+      mockRemote({eventType: 'left', eventKeyAction: 1});
       jest.advanceTimersByTime(500);
     });
     expect(mockVideo.currentTime).toBe(25);

@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useState} from 'react';
 import {View, Text, FlatList, BackHandler} from 'react-native';
 import type {ResumeTitle} from '../api/history';
 import * as api from '../api/stremio';
+import {loadInOrder} from '../api/loadInOrder';
 import {dp, dim} from '../components/tv';
 import {useTVEventHandler} from '@amazon-devices/react-native-kepler';
 import {CatalogGrid} from '../components/CatalogGrid';
@@ -116,12 +117,8 @@ export function Board({
     return () => listener.remove();
   }, [context, all, choosingGenre]);
   useEffect(() => {
-    let live = true;
-    setRows([]);
-    focus(undefined);
-
-    setMessage('Loading catalogs…');
     if (saved) {
+      setRows([]);
       const byId = new Map(records?.map((r) => [r._id, r.state]));
       const sorted = [...saved].filter((m) =>
         sort === 4
@@ -154,44 +151,46 @@ export function Board({
       setRows(groups);
       focus(sorted[0]);
       setMessage(sorted.length ? '' : 'No titles in this view.');
-      return;
     }
-    const entries = api.catalogs(list);
-    (async () => {
-      let loaded = 0;
-      for (let i = 0; i < entries.length && live; i += 3) {
-        const slice = await Promise.all(
-          entries.slice(i, i + 3).map(async (c) => {
-            try {
-              const cards = await api.loadCatalog(c);
-              return cards.length
-                ? {
-                    key: c.url,
-                    catalogId: c.catalogId,
-                    paged: c.paged,
-                    name: c.name,
-                    cards,
-                    type: c.type,
-                    genres: c.genres,
-                  }
-                : null;
-            } catch {
-              return null;
-            }
-          }),
-        );
-        if (!live) return;
-        const valid = slice.filter((x) => x !== null);
-        loaded += valid.length;
-        setRows((prev) => prev.concat(valid));
-        if (valid.length) focus((prev) => prev || valid[0].cards[0]);
-      }
-      if (live) setMessage(loaded ? '' : 'No catalogs are available.');
-    })();
-    return () => {
-      live = false;
-    };
-  }, [list, saved, records, sort]);
+  }, [saved, records, sort]);
+  // Separate from the library, so that a library refresh does not reload this.
+  const library = !!saved;
+  useEffect(() => {
+    if (library) return;
+    setRows([]);
+    focus(undefined);
+    setMessage('Loading catalogs…');
+    type Entry = ReturnType<typeof api.catalogs>[number];
+    const row = (c: Entry, cards: api.Meta[]) =>
+      cards.length
+        ? {
+            key: c.url,
+            catalogId: c.catalogId,
+            paged: c.paged,
+            name: c.name,
+            cards,
+            type: c.type,
+            genres: c.genres,
+          }
+        : null;
+    let loaded = 0;
+    return loadInOrder(api.catalogs(list), {
+      parallel: 4,
+      patience: 2000,
+      known: (c) => {
+        const cards = api.rememberedCatalog(c);
+        return cards && row(c, cards);
+      },
+      doubtful: api.catalogFailed,
+      load: async (c) => row(c, await api.sharedCatalog(c)),
+      show: (ready) => {
+        loaded += ready.length;
+        setRows((prev) => prev.concat(ready));
+        focus((prev) => prev || ready[0].cards[0]);
+      },
+      done: () => setMessage(loaded ? '' : 'No catalogs are available.'),
+    });
+  }, [list, library]);
   const spotlight = rows.find((r) => r.catalogId === spotlightId) || rows[0];
   const homeRows =
     !discover && repeatSpotlight === false && spotlightId !== 'off'

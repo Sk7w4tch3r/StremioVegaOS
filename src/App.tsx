@@ -286,15 +286,24 @@ export function App() {
     async function load() {
       if (selected) {
         if (episode) {
-          const v = await api.streams(list, selected.type, episode);
-          if (live) {
-            setStreams(v);
+          // Only ever add to the end, so the list never moves under the remote.
+          let shown: api.Stream[] = [];
+          const playNext = (found: api.Stream[], complete: boolean) => {
             const request = advance.current;
-            if (request?.id === episode) {
-              advance.current = undefined;
-              const match = api.nextEpisodeStream(request.previous, v);
-              if (match) startStream(match, 0);
-            }
+            if (request?.id !== episode) return;
+            const match = api.nextEpisodeStream(request.previous, found);
+            if (match || complete) advance.current = undefined;
+            if (match) startStream(match, 0);
+          };
+          const v = await api.streams(list, selected.type, episode, (found) => {
+            if (!live) return;
+            shown = [...shown, ...found];
+            setStreams(shown);
+            playNext(found, false);
+          });
+          if (live) {
+            if (!shown.length) setStreams(v);
+            playNext(v, true);
           }
         } else if (selected.type !== 'series' && live) setEpisode(selected.id);
       } else if (page === 'Library' && key) {
@@ -306,9 +315,14 @@ export function App() {
           );
         }
       } else if (page === 'Search' && query) {
-        const found = await api.searchCatalogs(list, query);
+        let shown: api.SearchGroup[] = [];
+        const found = await api.searchCatalogs(list, query, (more) => {
+          if (!live) return;
+          shown = [...shown, ...more];
+          setGroups(shown);
+        });
         if (live) {
-          setGroups(found);
+          if (!shown.length) setGroups(found);
           if (!found.length) say('No results for “' + query + '”.');
         }
       }
@@ -353,6 +367,10 @@ export function App() {
     }
     return map;
   }, [selected, history, episodeHistory]);
+  const ranked = React.useMemo(
+    () => api.inAddonOrder(streams, list),
+    [streams, list],
+  );
   function startStream(s: api.Stream, offset?: number, autoRecover = false) {
     setAutoResumeSource(autoRecover);
     setStreamOffset(offset);
@@ -683,6 +701,7 @@ export function App() {
                   }
                   Storage.removeItem('account')
                     .then(() => {
+                      api.forgetCatalogs();
                       setHistory([]);
                       setEpisodeHistory([]);
                       setRecords([]);
@@ -771,6 +790,8 @@ export function App() {
                 meta={meta || selected}
                 episode={episode}
                 streams={streams}
+                ranked={ranked}
+                loading={busy}
                 progress={perEpisode.get(episode)}
                 episodeHistory={perEpisode}
                 record={records.find((r) => r._id === selected.id)}
@@ -931,6 +952,9 @@ export function App() {
                           />
                         </View>
                       ))}
+                    {page === 'Search' && !!query && busy ? (
+                      <Text style={body}>Searching…</Text>
+                    ) : null}
                     {page === 'Library' && !key ? (
                       <Choice label="Sign in" onPress={() => go('Sign in')} />
                     ) : null}

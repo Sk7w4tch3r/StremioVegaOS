@@ -6,6 +6,7 @@
 extern "C" char* DiscoverReceivers();
 extern "C" char* CastVideo(char*, char*, int);
 extern "C" char* OpenStream(char*, int);
+extern "C" char* OpenAt(char*, double, double);
 extern "C" void StopStream();
 namespace TorrentEngineTurboModule {
 TorrentEngine::TorrentEngine() = default;
@@ -28,6 +29,9 @@ static Promise background(std::function<char*()> work) {
       else promise->resolve(result);
     }).detach();
   });
+}
+Promise TorrentEngine::openAt(std::string address, double seconds, double from) {
+  return background([address, seconds, from]() mutable { return OpenAt(address.data(), seconds, from); });
 }
 Promise TorrentEngine::discoverReceivers() { return background(DiscoverReceivers); }
 Promise TorrentEngine::castVideo(std::string receiver, std::string url, double seconds) {

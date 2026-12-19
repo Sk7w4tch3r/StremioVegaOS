@@ -16,6 +16,7 @@ public:
   ~TorrentEngine() noexcept;
 
   std::string openStream(std::string magnet, double fileIndex) override;
+  com::amazon::kepler::turbomodule::Promise openAt(std::string address, double seconds, double from) override;
   com::amazon::kepler::turbomodule::Promise discoverReceivers() override;
   com::amazon::kepler::turbomodule::Promise castVideo(std::string receiver, std::string url, double seconds) override;
   void stopStream() override;

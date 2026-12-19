@@ -1,3 +1,4 @@
+import {loadInOrder} from './loadInOrder';
 import defaults from '../data/json/officialAddons.json';
 export type Meta = {
   id: string;
@@ -55,6 +56,10 @@ export function mp4Source(stream: Stream): boolean {
     value?.split(/\r?\n/).some((line) => extension.test(line.trim())),
   );
 }
+/** Not Matroska, so the player itself can seek in it. */
+export const seekableSource = (stream: Stream) =>
+  mp4Source(stream) ||
+  /\.(?:m3u8|mpd|mp4|m4v)$/i.test((stream.url || '').split(/[?#]/)[0]);
 export function resumeSources(streams: Stream[], current: Stream) {
   const others = streams.filter(
     (s) =>
@@ -336,7 +341,16 @@ export async function subtitles(list: Addon[], type: string, id: string) {
     throw new Error('Subtitle providers could not be reached.');
   return results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
 }
-export async function streams(list: Addon[], type: string, id: string) {
+/**
+ * Loads sources from every add-on. `onLoaded` receives each add-on's sources as
+ * soon as it answers; the returned list is complete and in add-on order.
+ */
+export async function streams(
+  list: Addon[],
+  type: string,
+  id: string,
+  onLoaded?: (found: Stream[]) => void,
+) {
   const sources = providers(list, 'stream', type, id);
   const loaded = await Promise.allSettled(
     sources.map(async (a) => {
@@ -349,7 +363,7 @@ export async function streams(list: Addon[], type: string, id: string) {
           encodeURIComponent(id) +
           '.json',
       );
-      return data.streams
+      const found = data.streams
         .filter((s) => s.infoHash || /^(https?:|magnet:)/i.test(s.url || ''))
         .map((s) => ({
           ...s,
@@ -357,11 +371,18 @@ export async function streams(list: Addon[], type: string, id: string) {
           name: s.name || a.manifest.name,
           provider: a.manifest.name,
         }));
+      if (found.length) onLoaded?.(found);
+      return found;
     }),
   );
   if (loaded.length && loaded.every((x) => x.status === 'rejected'))
     throw new Error('The stream add-ons could not be reached.');
   return loaded.flatMap((x) => (x.status === 'fulfilled' ? x.value : []));
+}
+export function inAddonOrder(found: Stream[], list: Addon[]) {
+  const rank = new Map(list.map((a, i) => [a.transportUrl, i]));
+  const of = (s: Stream) => rank.get(s.providerUrl || '') ?? list.length;
+  return [...found].sort((a, b) => of(a) - of(b));
 }
 function signatureHash(content: string) {
   let hash = 2166136261;
@@ -472,6 +493,54 @@ export function catalogs(list: Addon[]) {
 export const loadCatalog = (c: {url: string}) =>
   json<{metas: Meta[]}>(c.url).then((v) => v.metas || []);
 
+// Catalogs are kept in memory so that Home and search return at once after
+// opening a title. Failed requests are not kept, so they are tried again.
+const CATALOG_LIFETIME = 30 * 60 * 1000;
+const CATALOG_LIMIT = 80;
+const remembered = new Map<string, {at: number; cards: Meta[]}>();
+const requested = new Map<string, Promise<Meta[]>>();
+const failed = new Set<string>();
+export function rememberedCatalog(c: {url: string}) {
+  const entry = remembered.get(c.url);
+  return entry && Date.now() - entry.at < CATALOG_LIFETIME
+    ? entry.cards
+    : undefined;
+}
+/** True when the last attempt failed and no later one has worked. */
+export const catalogFailed = (c: {url: string}) => failed.has(c.url);
+export function sharedCatalog(c: {url: string}): Promise<Meta[]> {
+  const cards = rememberedCatalog(c);
+  if (cards) return Promise.resolve(cards);
+  const current = requested.get(c.url);
+  if (current) return current;
+  const request: Promise<Meta[]> = loadCatalog(c)
+    .then((loaded) => {
+      // Skip answers to requests made before forgetCatalogs().
+      if (requested.get(c.url) === request) {
+        remembered.delete(c.url);
+        remembered.set(c.url, {at: Date.now(), cards: loaded});
+        if (remembered.size > CATALOG_LIMIT)
+          remembered.delete(remembered.keys().next().value as string);
+        failed.delete(c.url);
+      }
+      return loaded;
+    })
+    .catch((e) => {
+      if (requested.get(c.url) === request) failed.add(c.url);
+      throw e;
+    })
+    .finally(() => {
+      if (requested.get(c.url) === request) requested.delete(c.url);
+    });
+  requested.set(c.url, request);
+  return request;
+}
+export function forgetCatalogs() {
+  remembered.clear();
+  requested.clear();
+  failed.clear();
+}
+
 // Stremio's lastVideosIds catalog lets an add-on return recent episodes in one request.
 export async function notificationVideos(
   addons: Addon[],
@@ -526,7 +595,12 @@ export async function notificationVideos(
 }
 
 export type SearchGroup = {name: string; url: string; cards: Meta[]};
-export async function searchCatalogs(list: Addon[], query: string) {
+/** Searches every add-on. `onFound` receives results as they become ready. */
+export function searchCatalogs(
+  list: Addon[],
+  query: string,
+  onFound?: (groups: SearchGroup[]) => void,
+): Promise<SearchGroup[]> {
   const catalogs = list.flatMap((addon) =>
     (
       (addon.manifest as Addon['manifest'] & {catalogs?: Catalog[]}).catalogs ||
@@ -551,14 +625,37 @@ export async function searchCatalogs(list: Addon[], query: string) {
           '.json',
       })),
   );
-  const responses = await Promise.allSettled(
-    catalogs.map(async (c) => ({...c, cards: await loadCatalog(c)})),
-  );
-  if (responses.length && responses.every((r) => r.status === 'rejected'))
-    throw new Error('Search providers could not be reached.');
-  return responses.flatMap((r) =>
-    r.status === 'fulfilled' && r.value.cards.length ? [r.value] : [],
-  );
+  const group = (c: {name: string; url: string}, cards: Meta[]) =>
+    cards.length ? {...c, cards} : null;
+  return new Promise((resolve, reject) => {
+    const found: SearchGroup[] = [];
+    let failures = 0;
+    loadInOrder(catalogs, {
+      parallel: Infinity,
+      patience: 1000,
+      doubtful: catalogFailed,
+      known: (c) => {
+        const cards = rememberedCatalog(c);
+        return cards && group(c, cards);
+      },
+      load: (c) =>
+        sharedCatalog(c).then(
+          (cards) => group(c, cards),
+          () => {
+            failures++;
+            return null;
+          },
+        ),
+      show: (ready) => {
+        found.push(...ready);
+        onFound?.(ready);
+      },
+      done: () =>
+        failures && failures === catalogs.length
+          ? reject(new Error('Search providers could not be reached.'))
+          : resolve(found),
+    });
+  });
 }
 
 export async function addonDirectory(list: Addon[]) {
