@@ -23,6 +23,7 @@ import {
 import {TorrentEngine} from '@amazon-devices/torrentengine';
 import Storage from '@amazon-devices/react-native-async-storage__async-storage';
 import {languageCode, languageName} from '../api/languages';
+import {skipControls, type SkipCommands} from '../api/skipControls';
 import {watchedEpisodes} from '../api/watched';
 import {
   movieTextTracks,
@@ -350,6 +351,25 @@ export function Player({
     [streams, stream],
   );
   const triedAlternate = useRef(false);
+  // A skip that was asked for but that the stream has not reached yet.
+  const landing = useRef<
+    | {
+        target: number;
+        from: number;
+        started: number;
+        since: number;
+        attempts: number;
+        matchedAt: number;
+      }
+    | undefined
+  >(undefined);
+  const landingTimer = useRef<ReturnType<typeof setInterval> | undefined>(
+    undefined,
+  );
+  const failureTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const [skippingTo, setSkippingTo] = useState<number>();
   function finishResume() {
     resume.current = 0;
     setWaitingForResume(false);
@@ -362,7 +382,7 @@ export function Player({
     const v = video.current;
     const t = ending
       ? latest.current.duration
-      : v?.currentTime ?? latest.current.time;
+      : landing.current?.target ?? v?.currentTime ?? latest.current.time;
     const d = v?.duration || latest.current.duration;
     if (
       resume.current > 0 ||
@@ -421,9 +441,10 @@ export function Player({
   }, [stream]);
   useEffect(() => {
     if (!visible || paused || notice || panel || waitingForResume) return;
+    if (skippingTo !== undefined) return;
     const timer = setTimeout(() => show(false), 6000);
     return () => clearTimeout(timer);
-  }, [visible, paused, notice, activity, panel, waitingForResume]);
+  }, [visible, paused, notice, activity, panel, waitingForResume, skippingTo]);
   const openingAt = useRef(Date.now());
   function update() {
     const v = video.current;
@@ -536,6 +557,12 @@ export function Player({
         return;
       }
     }
+    if (landing.current && !skipLanded(v, t)) {
+      // Until it lands the player reports the old time, so keep the chosen one.
+      latest.current.duration = d;
+      setDuration(Math.floor(d));
+      return;
+    }
     latest.current = {time: t, duration: d};
     if (!v.paused && t > 0 && !ended.current) reportPlayback(true);
     setPos(Math.floor(t));
@@ -558,36 +585,134 @@ export function Player({
     undefined,
   );
   const repeats = useRef({direction: 0, time: 0, count: 0});
+  const held = useRef<string | undefined>(undefined);
   const [preview, setPreview] = useState<number>();
   const displayTime = preview ?? pos;
+  function endSkip() {
+    if (landingTimer.current !== undefined) clearInterval(landingTimer.current);
+    landing.current = undefined;
+    setSkippingTo(undefined);
+  }
+  /** Follows a skip until it lands or fails; true once it is over. */
+  function skipLanded(v: Video, t: number) {
+    const skipping = landing.current;
+    if (!skipping) return true;
+    const {target, from} = skipping;
+    const now = Date.now();
+    // Loading is not a refusal: only count time in which the stream could play.
+    if (v.seeking || v.readyState < 3) skipping.since = now;
+    const played = v.paused
+      ? 0
+      : ((now - skipping.since) / 1000) * (v.playbackRate || 1);
+    const moved =
+      target > from ? t > from + played + 0.5 : t < from - 0.5 || t <= 1;
+    // Streams can only start at certain frames, often some seconds early.
+    const near = t >= target - 15 && t <= target + played + 2;
+    if (!v.seeking && near && (moved || Math.abs(t - target) <= 1)) {
+      if (skipping.matchedAt < 0) skipping.matchedAt = now;
+      // As with resume, the requested time can be echoed before it is reached.
+      if (now - skipping.matchedAt >= 500) {
+        endSkip();
+        return true;
+      }
+    } else {
+      skipping.matchedAt = -1;
+      const refused = now - skipping.since >= 5000;
+      // Repeating a short skip late would be more jarring than missing it.
+      if (
+        refused &&
+        skipping.attempts < 3 &&
+        Math.abs(target - from) > 30 &&
+        now - skipping.started < 60000
+      ) {
+        skipping.attempts++;
+        skipping.since = now;
+        try {
+          v.currentTime = target;
+        } catch {
+          /* Counted as another refusal. */
+        }
+      } else if (refused || now - skipping.started >= 60000) {
+        endSkip();
+        const failure =
+          'This source did not skip to ' +
+          formatTime(target * 1000) +
+          '. Another source may work better.';
+        say(failure);
+        wake();
+        if (failureTimer.current !== undefined)
+          clearTimeout(failureTimer.current);
+        failureTimer.current = setTimeout(
+          () => say((message) => (message === failure ? '' : message)),
+          8000,
+        );
+        return true;
+      }
+    }
+    if (now - skipping.started >= 700) setSkippingTo(target);
+    return false;
+  }
   function finishSeek() {
     if (seekTimer.current !== undefined) clearTimeout(seekTimer.current);
+    held.current = undefined;
     const target = pendingSeek.current;
     pendingSeek.current = undefined;
     setPreview(undefined);
     const v = video.current;
     if (target === undefined || !v) return;
+    if (resume.current > 0 && target > 0) {
+      // The saved position is still being restored: restore to here instead,
+      // which keeps the bookmark if this source cannot get there.
+      resume.current = target;
+      resumeAttempt.current = {count: 0, at: 0, matchedAt: -1};
+      update();
+      return;
+    }
+    const now = Date.now();
+    const from = v.currentTime;
     v.currentTime = target;
     if (resume.current > 0) finishResume();
+    landing.current = {
+      target,
+      from,
+      started: now,
+      since: now,
+      attempts: 1,
+      matchedAt: -1,
+    };
+    if (landingTimer.current !== undefined) clearInterval(landingTimer.current);
+    landingTimer.current = setInterval(() => updatePlayback.current(), 250);
+    setSkippingTo((shown) => (shown === undefined ? undefined : target));
     latest.current.time = target;
     reportPlayback(!v.paused, false, true);
     setPos(Math.floor(target));
   }
+  function finishSeekIn(ms: number) {
+    if (seekTimer.current !== undefined) clearTimeout(seekTimer.current);
+    seekTimer.current = setTimeout(finishSeek, ms);
+  }
   useEffect(
     () => () => {
       if (seekTimer.current !== undefined) clearTimeout(seekTimer.current);
+      if (landingTimer.current !== undefined)
+        clearInterval(landingTimer.current);
+      if (failureTimer.current !== undefined)
+        clearTimeout(failureTimer.current);
     },
     [],
   );
-  function skip(delta: number) {
+  /** `key` names a button that is down and will report its release. */
+  function skip(delta: number, key?: string) {
     wake();
     const v = video.current;
     if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
     const last = repeats.current;
     const now = Date.now();
     const direction = Math.sign(delta);
+    const holding = key !== undefined && held.current === key;
+    held.current = key;
     const count =
-      direction === last.direction && now - last.time < 350
+      direction === last.direction && (holding || now - last.time < 350)
         ? last.count + 1
         : 0;
     repeats.current = {direction, time: now, count};
@@ -596,18 +721,50 @@ export function Player({
       Math.abs(delta),
       Math.min(Math.abs(delta) * Math.pow(1.05, count), v.duration * 0.1),
     );
+    // Build on where the viewer is headed, not on where the stream still is.
+    const start =
+      pendingSeek.current ??
+      (resume.current > 0
+        ? resume.current
+        : landing.current?.target ?? v.currentTime);
     const target = Math.max(
       0,
-      Math.min(
-        v.duration - 0.1,
-        (pendingSeek.current ?? v.currentTime) + direction * step,
-      ),
+      Math.min(v.duration - 0.1, start + direction * step),
     );
     pendingSeek.current = target;
     setPreview(target);
-    if (seekTimer.current !== undefined) clearTimeout(seekTimer.current);
-    seekTimer.current = setTimeout(finishSeek, 370);
+    // A held button moves once, on release; the long wait covers a lost release.
+    finishSeekIn(key === undefined ? 370 : 1000);
   }
+  function seekTo(target: number) {
+    wake();
+    const v = video.current;
+    if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
+    pendingSeek.current = Math.max(0, Math.min(v.duration - 0.1, target));
+    finishSeek();
+  }
+  const lastSkip = useRef({from: '', direction: 0, at: 0});
+  /** One press can reach us as a key and as a media command: use the first. */
+  function isEcho(from: 'key' | 'media', direction: number) {
+    const last = lastSkip.current;
+    const now = Date.now();
+    if (
+      last.from !== from &&
+      last.direction === direction &&
+      now - last.at < 500
+    )
+      return true;
+    lastSkip.current = {from, direction, at: now};
+    return false;
+  }
+  const commands = useRef<SkipCommands>({skip: () => {}, seekTo: () => {}});
+  commands.current = {
+    skip: (direction, seconds = seek) => {
+      if (!isEcho('media', direction)) skip(direction * seconds);
+    },
+    seekTo,
+  };
+  const [mediaControls] = useState(() => skipControls(() => commands.current));
   function toggle() {
     wake();
     const v = video.current;
@@ -674,26 +831,35 @@ export function Player({
     (_event: {eventType: string; eventKeyAction?: number}) => {},
   );
   handler.current = (e) => {
-    if (e.eventKeyAction === 1) return;
     const event = e.eventType.toLowerCase();
+    if (e.eventKeyAction === 1) {
+      if (held.current === event) {
+        held.current = undefined;
+        // Leaves time for another tap to join this one.
+        if (pendingSeek.current !== undefined) finishSeekIn(370);
+      }
+      return;
+    }
+    const key = e.eventKeyAction === 0 ? event : undefined;
     if (
       !panel &&
-      (!visible || slider === 'seek') &&
+      // The timeline takes a moment to get focus after a first press.
+      (!visible || slider === 'seek' || pendingSeek.current !== undefined) &&
       (event === 'left' || event === 'right')
     ) {
       const sign = event === 'left' ? -1 : 1;
-      skip(sign * seek);
+      skip(sign * seek, key);
       return;
     }
     switch (event) {
       case 'forward':
       case 'fastforward':
       case 'skip_forward':
-        skip(seek);
+        if (!isEcho('key', 1)) skip(seek, key);
         break;
       case 'rewind':
       case 'skip_backward':
-        skip(-seek);
+        if (!isEcho('key', -1)) skip(-seek, key);
         break;
       case 'up':
       case 'down':
@@ -711,6 +877,7 @@ export function Player({
         <Video
           ref={video}
           mediaControlFocus={componentInstance}
+          overrideMediaControlHandler={mediaControls}
           width={width}
           height={height}
           src={src}
@@ -881,11 +1048,15 @@ export function Player({
                 {notice}
               </Text>
             )}
-            {(slider === 'seek' || preview !== undefined) && (
+            {(slider === 'seek' ||
+              preview !== undefined ||
+              skippingTo !== undefined) && (
               <Text
                 style={{color: 'white', fontSize: dp(11), alignSelf: 'center'}}>
                 {preview !== undefined
                   ? formatTime(preview * 1000)
+                  : skippingTo !== undefined
+                  ? 'Skipping to ' + formatTime(skippingTo * 1000) + '…'
                   : '◀   Seek   ▶     Hold to move faster'}
               </Text>
             )}
